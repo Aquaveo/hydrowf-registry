@@ -34,6 +34,7 @@ AUDIENCE = "hydrowf-api"
 ALICE, BOB, CAROL = "a1cc0604-alice", "434e88e1-bob", "77aa0d1e-carol"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 SIGNING_KEY = jwt.PyJWK({**RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True), "alg": "RS256", "kid": "test"})
+OGC_CLIENT = "hydrowf-ogc"                     # hydrowf-ogc's Keycloak client: its service token's azp
 AUTHOR = ["/tool-authors"]                     # Keycloak's groups claim, "Full group path" on
 USU = ["/usu-hydrology"]
 
@@ -72,7 +73,7 @@ def store(engine):
 
 @pytest.fixture
 def client(store):
-    return TestClient(registry_app.create_app(store, BearerAuth(ISSUER, AUDIENCE, keys=StubKeys())))
+    return TestClient(registry_app.create_app(store, BearerAuth(ISSUER, AUDIENCE, keys=StubKeys()), OGC_CLIENT))
 
 
 def shipped(id):
@@ -84,8 +85,9 @@ def lego_like(id, new_id=None, version="9.9.9", **changes):
     return {**shipped(id), "id": new_id or id, "version": version, **changes}
 
 
-EXTERNAL = "nwm-retrospective-3.0-forcing"     # data, external
-MANAGED = "hydrofabric-v2.2"                   # data, managed
+EXTERNAL = "nwm-retrospective-3.0-forcing"     # data at a URL
+MANAGED = "hydrofabric-v2.2"                   # data in Iceberg tables (tool-authors)
+DATATYPE = "ngen-run"                          # a datatype (no bytes)
 TOOL = "ngiab-run"
 PIPELINE = "ngiab-simulation"
 
@@ -199,7 +201,7 @@ def test_the_owner_is_the_token_not_the_body(client, store):
     response = post(client, lego_like(EXTERNAL, "alice-forcing", owner=BOB))
     assert response.status_code == 201 and response.json()["owner"] == ALICE
     assert response.headers["Location"].endswith("/legos/alice-forcing/9.9.9")
-    assert store.get("alice-forcing", "9.9.9", ALICE)["owner"] == ALICE
+    assert store.get("alice-forcing", "9.9.9", ALICE)[0]["owner"] == ALICE
 
 
 def test_a_version_is_immutable(client):
@@ -232,11 +234,11 @@ def test_an_ids_kind_is_fixed(client):
     assert response.status_code == 422 and "can't change its kind" in response.json()["detail"][0]["msg"]
 
 
-def test_an_ids_data_kind_is_fixed(client):
-    assert post(client, lego_like(EXTERNAL, "alice-data", "1.0.0"), groups=AUTHOR).status_code == 201
-    managed = lego_like(MANAGED, "alice-data", "2.0.0")
-    response = post(client, managed, groups=AUTHOR)
-    assert response.status_code == 422 and "can't change its kind" in response.json()["detail"][0]["msg"]
+def test_a_datatype_stays_a_datatype(client):
+    assert post(client, lego_like(DATATYPE, "alice-shape", "1.0.0")).status_code == 201
+    copy = lego_like(EXTERNAL, "alice-shape", "2.0.0")
+    response = post(client, copy)
+    assert response.status_code == 422 and "is a datatype lego" in response.json()["detail"][0]["msg"]
 
 
 def test_a_failed_first_version_claims_nothing(client):
@@ -384,5 +386,143 @@ def test_the_docs_describe_the_lego_schema(client):
 
 def test_external_data_must_point_at_a_public_host(client):
     metadata = lego_like(EXTERNAL, "metadata-forcing")
-    metadata["storage"] = {**metadata["storage"], "url": "https://169.254.169.254/latest/meta-data/"}
+    metadata["url"] = "https://169.254.169.254/latest/meta-data/"
     assert post(client, metadata).status_code == 422          # hydrowf-core's public_host, at the door
+
+
+# ---- datatypes and data (design user-data.md 6.1): who may publish follows where the bytes are
+
+
+def bearer_with_roles(roles, azp=OGC_CLIENT):
+    """A token for hydrowf-ogc's service account (issued to `azp`), with these realm roles."""
+    now = int(time.time())
+    body = {"iss": ISSUER, "aud": AUDIENCE, "sub": "service-account-hydrowf-ogc", "iat": now, "exp": now + 300,
+            "azp": azp, "realm_access": {"roles": roles}}
+    return jwt.encode(body, KEY, algorithm="RS256", headers={"kid": "test"})
+
+
+def hosted(id, location, version="1.0.0", type_id="hydrofabric-gpkg", **extra):
+    return {"kind": "data", "id": id, "version": version, "title": id, "location": location,
+            "type": {"id": type_id, "version": "1.0.0"}, **extra}
+
+
+ALICE_FILE = f"users/{ALICE}/data/alice-gpkg/1.0.0/s1/region.gpkg"
+
+
+@pytest.mark.parametrize("lego, sub, groups, status", [
+    (hosted("alice-gpkg", ALICE_FILE), ALICE, None, 201),
+    (hosted("alice-gpkg", ALICE_FILE), BOB, None, 403),                       # not his prefix
+    (hosted("alice-gpkg", ALICE_FILE), BOB, AUTHOR, 403),                     # tool-authors too
+    (hosted("gpkg-x", "platform/gpkg-x/1.0.0/s1/a.gpkg"), ALICE, None, 403),
+    (hosted("gpkg-x", "platform/gpkg-x/1.0.0/s1/a.gpkg"), ALICE, AUTHOR, 201),
+    ({**lego_like(DATATYPE, "alice-shape")}, ALICE, None, 201),               # a datatype: anyone
+], ids=["own-prefix", "someone-elses-prefix", "tool-author-on-someone-elses", "platform", "platform-by-author",
+        "datatype"])
+def test_who_may_publish_data_follows_where_its_bytes_are(client, lego, sub, groups, status):
+    response = post(client, lego, sub, groups)
+    assert response.status_code == status, response.text
+
+
+def test_listings_take_the_datatype_kind(client):
+    ids = {x["id"] for x in client.get("/legos", params={"kind": "datatype"}).json()}
+    assert {"ngen-run", "hydrofabric", "nwm-retrospective-forcing"} <= ids
+    assert MANAGED not in ids
+
+
+def test_a_data_lego_needs_a_datatype_it_may_use(client):
+    response = post(client, hosted("alice-gpkg", ALICE_FILE, type_id="no-such-type"))
+    assert response.status_code == 422 and "is not a registered datatype" in response.text
+    assert post(client, lego_like("hydrofabric-gpkg", "alice-shape", visibility="owner")).status_code == 201
+    public = hosted("alice-gpkg", ALICE_FILE, type_id="alice-shape", visibility="public")
+    public["type"]["version"] = "9.9.9"
+    assert post(client, public).status_code == 422                 # a public copy of a private datatype
+    assert post(client, {**public, "visibility": "owner"}).status_code == 201
+
+
+KEPT = f"users/{ALICE}/runs/job-1/run/ngen-run/ngen-run.tgz"
+PRODUCED = {"job": "job-1", "pipeline": {"id": PIPELINE, "version": "0.2.0"}, "step": "run", "output": "ngen_run"}
+
+
+def kept(**extra):
+    return hosted("alice-run", KEPT, type_id="ngen-run", produced_by=PRODUCED, **extra)
+
+
+@pytest.mark.parametrize("service, azp, status", [
+    (None, None, 403),                                       # the user's token alone
+    (["produced-by-writer"], OGC_CLIENT, 201),
+    (["offline_access"], OGC_CLIENT, 403),                   # a valid token without the role
+    (["produced-by-writer"], "someone-else", 403),           # the role, given to another client by mistake
+], ids=["user-only", "service", "service-without-role", "role-on-another-client"])
+def test_produced_by_comes_only_from_hydrowf_ogc(client, service, azp, status):
+    headers = bearer(ALICE)
+    if service is not None:
+        headers["X-Hydrowf-Service-Token"] = bearer_with_roles(service, azp)
+    response = client.post("/legos", json=kept(), headers=headers)
+    assert response.status_code == status, response.text
+
+
+def test_a_bad_service_token_is_401(client):
+    headers = {**bearer(ALICE), "X-Hydrowf-Service-Token": "abc"}
+    assert client.post("/legos", json=kept(), headers=headers).status_code == 401
+
+
+def test_a_service_token_is_no_users_token(client):
+    response = client.post("/legos", json=kept(),
+                           headers={"X-Hydrowf-Service-Token": bearer_with_roles(["produced-by-writer"])})
+    assert response.status_code == 401                       # whose data it is comes from the user's token
+
+
+def test_the_service_cant_put_a_job_output_in_another_users_space(client):
+    headers = {**bearer(BOB), "X-Hydrowf-Service-Token": bearer_with_roles(["produced-by-writer"])}
+    assert client.post("/legos", json=kept(), headers=headers).status_code == 403    # Alice's runs/, Bob's token
+
+
+def test_without_hydrowf_ogcs_client_id_nobody_sets_produced_by(store):
+    client = TestClient(registry_app.create_app(store, BearerAuth(ISSUER, AUDIENCE, keys=StubKeys())))
+    headers = {**bearer(ALICE), "X-Hydrowf-Service-Token": bearer_with_roles(["produced-by-writer"])}
+    assert client.post("/legos", json=kept(), headers=headers).status_code == 403
+
+
+def test_a_kept_output_without_produced_by_is_its_owners_like_any_hosted_data(client):
+    lego = {k: v for k, v in kept().items() if k != "produced_by"}
+    assert post(client, lego).status_code == 201
+
+
+# ---- withdrawing a data version
+
+
+def test_a_withdrawn_version_leaves_listings_and_new_references_but_still_reads(client):
+    assert post(client, hosted("alice-gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    assert client.delete("/legos/alice-gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204
+    assert "alice-gpkg" not in {x["id"] for x in client.get("/legos").json()}
+    assert client.get("/legos/alice-gpkg").status_code == 404
+    read = client.get("/legos/alice-gpkg/1.0.0")
+    assert read.status_code == 200 and read.headers["Withdrawn-At"] and read.json()["id"] == "alice-gpkg"
+    reader = lego_like("ngiab-prepare", "alice-prepare")
+    reader["steps"][0]["inputs"]["hydrofabric"] = {"data": {"id": "alice-gpkg", "version": "1.0.0"}}
+    response = post(client, reader)
+    assert response.status_code == 422 and "alice-gpkg@1.0.0 is not a registered data lego" in response.text
+    assert client.delete("/legos/alice-gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204   # again: no change
+    assert client.get("/legos/alice-gpkg/1.0.0").headers["Withdrawn-At"] == read.headers["Withdrawn-At"]
+    assert read.headers["Withdrawn-At"].endswith("+00:00")              # UTC on SQLite and Postgres alike
+
+
+def test_only_an_ids_owners_withdraw_and_only_data(client):
+    assert post(client, hosted("alice-gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    assert client.delete("/legos/alice-gpkg/1.0.0", headers=bearer(BOB)).status_code == 403
+    assert post(client, hosted("alice-private", f"users/{ALICE}/data/alice-private/1.0.0/s1/x")).status_code == 201
+    assert client.delete("/legos/alice-private/1.0.0", headers=bearer(BOB)).status_code == 404   # can't see it
+    assert client.delete("/legos/alice-gpkg/1.0.0").status_code == 401
+    tool = shipped(TOOL)
+    response = client.delete(f"/legos/{TOOL}/{tool['version']}", headers=bearer(BOB, AUTHOR))
+    assert response.status_code == 422 and "only data versions are withdrawn" in response.text
+
+
+def test_a_group_member_cant_withdraw_what_another_member_stored(client):
+    alices = hosted("usu-gpkg", f"users/{ALICE}/data/usu-gpkg/1.0.0/s1/region.gpkg", visibility="public")
+    assert post(client, alices, ALICE, USU, owner_group="usu-hydrology").status_code == 201
+    response = client.delete("/legos/usu-gpkg/1.0.0", headers=bearer(BOB, USU))
+    assert response.status_code == 403 and "users/<sub>/" in response.text          # its bytes are Alice's
+    bobs = hosted("usu-gpkg", f"users/{BOB}/data/usu-gpkg/1.1.0/s1/region.gpkg", "1.1.0", visibility="public")
+    assert post(client, bobs, BOB, USU).status_code == 201
+    assert client.delete("/legos/usu-gpkg/1.1.0", headers=bearer(BOB, USU)).status_code == 204   # his own

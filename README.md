@@ -1,6 +1,6 @@
 # hydrowf-registry
 
-The hydrowf lego registry: tool, data and pipeline legos, versioned and shared over HTTP. Built on
+The hydrowf lego registry: tool, datatype, data and pipeline legos, versioned and shared over HTTP. Built on
 FastAPI; the lego models and their checks come from
 [hydrowf-core](https://github.com/Aquaveo/hydrowf-core) (`hydrowf_core.models`, `hydrowf_core.registry`),
 and so do bearer tokens (`hydrowf_core.auth`), shared with hydrowf-ogc.
@@ -8,41 +8,53 @@ and so do bearer tokens (`hydrowf_core.auth`), shared with hydrowf-ogc.
 ```
 client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ──▶ SQLite (local) / Postgres (cluster)
                                   │                    └─ hydrowf_core: models validate, registry.check
-                                  └─ may_add(): who may add which lego
+                                  └─ publish_problem(): who may add which lego
 ```
 
 ## Routes
 
 | Route | Who | What |
 |---|---|---|
-| `GET /legos?kind=tool\|data\|pipeline` | anyone | The legos the caller may see: public ones and their own |
-| `GET /legos/{id}` | anyone | That lego's versions, oldest first |
-| `GET /legos/{id}/{version}` | anyone | One lego |
+| `GET /legos?kind=tool\|datatype\|data\|pipeline` | anyone | The legos the caller may see: public ones and their own, not withdrawn |
+| `GET /legos/{id}` | anyone | That lego's versions, oldest first, not withdrawn |
+| `GET /legos/{id}/{version}` | anyone | One lego; a withdrawn one with a `Withdrawn-At` header |
 | `POST /legos[?owner_group=<group>]` | a bearer token | Publishes one lego version (201, `Location`) |
+| `DELETE /legos/{id}/{version}` | the id's owners | Withdraws a data version (204) |
 | `GET /docs`, `GET /openapi.json` | anyone | The API, with the lego schemas |
 
 - **Visibility.** A caller sees public legos and their own. Someone else's private lego is 404, the
   same as a missing one. `group` visibility counts as `owner` until groups can share.
-- **Which kinds a caller may publish** (`may_add`):
+- **Who may publish what** (`publish_problem`). A data lego's `location` is a read capability (Argo stages
+  hosted data with the cluster's credentials), so the rule for data follows where its bytes are:
 
   | Lego | Needs |
   |---|---|
   | tool | Keycloak group `tool-authors` |
-  | data, `managed` or `output` | `tool-authors` |
-  | data, `external` | any signed-in user |
+  | datatype (a shape, no bytes) | any signed-in user |
+  | data with a `url` (someone else's public data) | any signed-in user |
+  | data with a `location` under `users/<sub>/` | that user only (`tool-authors` too) |
+  | data with a `location` under `platform/`, or Iceberg `tables` | `tool-authors` |
   | pipeline | any signed-in user |
+
+- **`produced_by`** (a job's output, kept: the job step that wrote it) comes only from hydrowf-ogc: next to
+  the user's token, the request carries hydrowf-ogc's own in `X-Hydrowf-Service-Token`, with the realm role
+  `produced-by-writer`. A user's token alone gets 403. Memoization will trust it.
+- **Withdrawing.** The owners of a data lego's id may withdraw a version (`DELETE`). It leaves listings
+  and what new legos may reference; reading it by id and version still answers, with `Withdrawn-At`, its
+  body as published, so past runs still read what it was. Tools, datatypes and pipelines aren't withdrawn.
 
 - **Ids have owners.** The first version of an id claims it for its publisher, or, with
   `?owner_group=<group>`, for a Keycloak group the publisher is in. After that, only that publisher, or
   any member of that group, publishes new versions (403 for anyone else), and the group can't change.
   The platform's legos (the seed's) are owned by the `tool-authors` group. Teams are Keycloak groups:
   add a person to the group and they can publish every lego it owns.
-- **An id's kind is fixed** by its first version: a tool stays a tool, external data stays external (422).
+- **An id's kind is fixed** by its first version: a tool stays a tool, a datatype stays a datatype (422).
 - **Versions are immutable.** Publishing an existing `id@version` is 409 for the id's owners; anyone else
   gets the 403 above first, so nobody can probe which versions of a private id exist. Ids are one
   namespace, so a taken id still shows as taken (403). A change is a new version, of at most 32 characters.
 - **Checks.** The models validate a lego (422), then `registry.check` runs it against the legos it
-  references (a tool's data ids, a pipeline's tools and data), found among those its publisher can see;
+  references (a tool's datatypes, a data lego's datatype, a pipeline's tools, data and the datatypes they
+  carry), found among those its publisher can see, not withdrawn;
   for a **public** lego, among public legos only, so a public lego never depends on a private one. Only
   the problems the new lego brings are reported. Every 422 has FastAPI's shape (`loc`, `msg`, `type`).
 - **Reads return what was stored**, without validating it again, so a stricter hydrowf-core later can't
@@ -73,11 +85,12 @@ docker run --rm -p 8002:8000 -v registry-data:/data --env-file registry.env hydr
 |---|---|
 | `DATABASE_URL` | The database. Default `sqlite:///registry.db` (`sqlite:////data/registry.db` in the image); a cluster: `postgresql+psycopg://user:password@host/db` |
 | `HYDROWF_OIDC_ISSUER`, `HYDROWF_OIDC_AUDIENCE` | Bearer tokens, as for hydrowf-ogc. Without the issuer, reads work and every `POST` is 401 |
+| `HYDROWF_OGC_CLIENT_ID` | hydrowf-ogc's Keycloak client: the `azp` its service token must have to set `produced_by`. Without it, no request may |
 | `FORWARDED_ALLOW_IPS` | The ingress addresses whose `X-Forwarded-*` headers uvicorn trusts |
 
 The seed brings the database to the latest schema first (Alembic), then publishes a `legos.yaml` as the
-platform's: public, owner `hydrowf`, ids owned by the `tool-authors` group; data first, then tools, then
-pipelines. Seeding again skips what is stored; a stored version whose content differs is an error.
+platform's: public, owner `hydrowf`, ids owned by the `tool-authors` group; datatypes first, then data,
+tools and pipelines. Seeding again skips what is stored; a stored version whose content differs is an error.
 
 ## Keycloak
 
@@ -85,6 +98,9 @@ pipelines. Seeding again skips what is stored; a stored version whose content di
   `groups` claim into access tokens, with **"Full group path" on**. With it off, Keycloak sends bare
   names, and a subgroup called `tool-authors` under any parent looks like the real group.
 - The audience mapper for `hydrowf-api`, as for hydrowf-ogc.
+- The realm role `produced-by-writer`, given to hydrowf-ogc's service account only (its client's "Service
+  account roles"); realm roles reach the token as `realm_access.roles`. `HYDROWF_OGC_CLIENT_ID` names that
+  client: a service token must also have it as `azp`. Without it, no request may set `produced_by`.
 
 ## Schema changes
 

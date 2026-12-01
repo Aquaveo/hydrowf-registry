@@ -4,7 +4,8 @@
 
 SQLite for local development, Postgres on a cluster (DATABASE_URL=postgresql+psycopg://...). The
 schema is created and changed by Alembic (migrations/, `alembic upgrade head`); `create_schema` is for
-tests only. Rows are never updated: a lego version is immutable, and so is who owns an id.
+tests only. Rows are never updated, except to withdraw a data version (withdrawn_at): a lego version is
+immutable, and so is who owns an id.
 """
 from __future__ import annotations
 
@@ -24,13 +25,12 @@ def now() -> datetime:
 metadata = MetaData()
 
 # An id belongs to whoever published its first version: that user alone, or the members of owner_group
-# when it is set. The first version also fixes its kind (and data_kind) for good. The primary key makes
+# when it is set. The first version also fixes its kind for good. The primary key makes
 # the database decide who claimed an id first.
 lego_ids = Table(
     "lego_ids", metadata,
     Column("id", String(63), primary_key=True),          # LegoId: at most 63 characters
-    Column("kind", String(16), nullable=False),          # tool, data, pipeline
-    Column("data_kind", String(16)),                     # external, managed, output (data only)
+    Column("kind", String(16), nullable=False),          # tool, datatype, data, pipeline
     Column("owner", String(255), nullable=False),        # the Keycloak sub that published the first version
     Column("owner_group", String(255)),                  # a Keycloak group whose members publish new versions
     Column("created_at", DateTime(timezone=True), nullable=False, default=now),
@@ -45,6 +45,8 @@ legos = Table(
     Column("visibility", String(16), nullable=False),    # owner, group, public
     Column("created_at", DateTime(timezone=True), nullable=False, default=now),
     Column("body", JSON, nullable=False),                # the lego, as hydrowf_core.models dumps it
+    # when its owner withdrew it (data only): left out of listings and new references, its body kept
+    Column("withdrawn_at", DateTime(timezone=True)),
 )
 
 

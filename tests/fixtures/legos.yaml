@@ -1,21 +1,32 @@
 # Registry entries from different domains; none needs platform code.
 
+- kind: datatype
+  id: nwm-retrospective-forcing
+  version: 1.0.0
+  title: NWM retrospective forcings (Zarr)
+  visibility: public
+  storage: {driver: external, format: zarr}
+
 - kind: data
   id: nwm-retrospective-3.0-forcing
   version: 1.0.0
   title: NWM 3.0 retrospective forcings (AWS open data)
-  data_kind: external
   visibility: public
-  storage:
-    driver: external
-    url: s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/forcing/
-    format: zarr
+  type: {id: nwm-retrospective-forcing, version: 1.0.0}
+  url: s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/forcing/
 
 - kind: data
   id: hydrofabric-v2.2
   version: 1.0.0
-  title: Hydrofabric v2.2 (icefabric schemas)
-  data_kind: managed
+  title: Hydrofabric v2.2 (icefabric)
+  visibility: public
+  type: {id: hydrofabric, version: 1.0.0}
+  tables: {network: hydrofabric_v2.2.network}
+
+- kind: datatype
+  id: hydrofabric
+  version: 1.0.0
+  title: Hydrofabric (icefabric schemas)
   visibility: public
   storage:
     driver: iceberg
@@ -25,11 +36,10 @@
         partition: [{transform: identity, column: vpuid}]
         sort: [id]
 
-- kind: data
+- kind: datatype
   id: teehr.secondary-timeseries
   version: 1.0.0
   title: Model time series (TEEHR schema)
-  data_kind: output
   storage:
     driver: iceberg
     tables:
@@ -44,11 +54,10 @@
           - {transform: identity, column: configuration_name}
         sort: [location_id, value_time]
 
-- kind: data
+- kind: datatype
   id: fim.depth-grids
   version: 1.0.0
   title: Flood depth grids
-  data_kind: output
   storage:
     driver: stac
     format: cog
@@ -63,31 +72,28 @@
   command: [hydrofabric-subset]
   args: [--id, "{outlet}", --out, "{workdir}/region.gpkg"]
   inputs:
-    - {name: hydrofabric, type: dataset, data: hydrofabric-v2.2}
+    - {name: hydrofabric, type: dataset, data: hydrofabric}
     - {name: outlet, type: string, pattern: '(gage|cat)-[0-9A-Za-z]+', description: "gage-… or cat-…"}
   outputs:
     - {name: region, type: file, data: hydrofabric-gpkg, path: region.gpkg}
   runs_on: [argo]
 
-- kind: data
+- kind: datatype
   id: hydrofabric-gpkg
   version: 1.0.0
   title: Hydrofabric as a GeoPackage (ngen layout)
-  data_kind: output
   storage: {driver: stac, format: other}
 
-- kind: data
+- kind: datatype
   id: hydrofabric-graph
   version: 1.0.0
   title: Hydrofabric network graph (igraph pickle)
-  data_kind: output
   storage: {driver: stac, format: other}
 
-- kind: data
+- kind: datatype
   id: ngen-run
   version: 1.0.0
   title: NGIAB run folder
-  data_kind: output
   storage: {driver: stac, format: other, archive: tgz}    # a working folder: one .tgz, its s3 URL in results
 
 # Images built in hydrowf-tools (nextgen/<tool>/Dockerfile) are released by a tag <tool>/v<version>,
@@ -165,20 +171,18 @@
   cpu: 4
   ram_mb: 2048
 
-- kind: data
+- kind: datatype
   id: ngen-cng
   version: 1.0.0
   title: NGIAB run as cloud-native files (Parquet, Zarr, COG, manifest.json)
-  data_kind: output
   storage: {driver: stac, format: other}
 
 # 2.0.0: also carries the run inputs as they are (run/), so cng-to-ngen can rebuild a run folder that
 # reruns exactly (hydrowf-tools nextgen/cng-to-ngen; ngiab-to-cng 0.3.0 and later)
-- kind: data
+- kind: datatype
   id: ngen-cng
   version: 2.0.0
   title: NGIAB run as cloud-native files, rerunnable (Parquet, Zarr, COG, run/, manifest.json)
-  data_kind: output
   storage: {driver: stac, format: other}
 
 # From hydrowf-tools nextgen/ngiab-to-cng. `command` repeats its ENTRYPOINT, so Argo's emissary
@@ -502,19 +506,17 @@
 
 # What an evaluation reads; any model's tool can write it (ngiab-to-cng --format teehr-timeseries for NextGen):
 # manifest.json, timeseries/secondary.parquet (TEEHR's schema and names), crosswalk.parquet (to usgs-<site>)
-- kind: data
+- kind: datatype
   id: teehr-timeseries
   version: 1.0.0
   title: Simulated time series for evaluation, with a crosswalk to USGS gages (TEEHR schema)
-  data_kind: output
   storage: {driver: stac, format: other}
 
 # teehr-evaluate's output: metrics.parquet, locations.parquet (the gages, GeoParquet) and manifest.json
-- kind: data
+- kind: datatype
   id: teehr-metrics
   version: 1.0.0
   title: TEEHR metrics per gage and configuration, and the gages evaluated
-  data_kind: output
   storage: {driver: stac, format: other}
 
 # 0.4.0: --format writes ngen-cng (as 0.3.0) or teehr-timeseries (hydrowf-tools nextgen/ngiab-to-cng)
