@@ -6,7 +6,7 @@ Brings the database to the latest schema first (Alembic), so seeding a fresh dat
 service ever starts. Every lego is published public, by the platform (owner `hydrowf`), with its id owned
 by the tool-authors group: tool authors publish the next versions through the API.
 
-Data legos go first, then tools, then pipelines, since each is checked against what is already stored.
+Datatypes go first, then data, tools and pipelines, since each is checked against what is already stored.
 Seeding again is safe: a version stored with the same content is skipped; one stored with different
 content is an error (versions are immutable: bump the version in the file instead).
 """
@@ -21,7 +21,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine
 
-from hydrowf_core.models import LEGOS, DataLego, Lego, ToolLego
+from hydrowf_core.models import LEGOS, DataLego, DatatypeLego, Lego, ToolLego
 from hydrowf_core.models.lego import Visibility
 
 from hydrowf_registry.db import engine_from_env
@@ -41,16 +41,19 @@ def migrate(engine: Engine) -> None:
 
 
 def order(lego: Lego) -> int:
-    return 0 if isinstance(lego, DataLego) else 1 if isinstance(lego, ToolLego) else 2
+    for rank, kind in enumerate((DatatypeLego, DataLego, ToolLego)):
+        if isinstance(lego, kind):
+            return rank
+    return 3                                   # a pipeline
 
 
-def same(stored: dict | None, lego: Lego) -> bool:
+def same(stored: tuple[dict, object] | None, lego: Lego) -> bool:
     """Whether a stored lego is `lego`, as the current core reads both: a field a newer core added with a
     default doesn't make an unchanged lego look changed."""
     if stored is None:
         return False
     try:
-        return LEGO.validate_python(stored) == lego
+        return LEGO.validate_python(stored[0]) == lego
     except ValueError:                     # stored by a core whose models no longer read it
         return False
 

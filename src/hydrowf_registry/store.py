@@ -2,8 +2,9 @@
 
     store = Store(engine)
     store.visible(caller_sub)                         # the legos (as stored JSON) a caller may see
-    store.get("ngiab-run", "2.1.0", caller_sub)       # one, or None
+    store.get("ngiab-run", "2.1.0", caller_sub)       # (one, when it was withdrawn or None), or None
     store.add(lego, Publisher(sub, groups), owner_group=None)   # the stored lego, or an error below
+    store.withdraw("my-run", "1.0.0", Publisher(sub, groups))   # a data version, by the id's owners
 
 Visibility: a caller sees public legos and their own. `group` counts as `owner` until groups can share.
 Someone else's private lego reads as missing, the same as one that doesn't exist. Reads return the
@@ -17,24 +18,29 @@ member of the owner group; the kind can't change. NotAllowed otherwise.
 Versions are immutable: an existing (id, version) is Duplicate, told only to the id's owners (anyone else
 gets NotAllowed first, so private versions can't be probed).
 
-Checks: the lego is validated against the legos it references (a tool's data ids, a pipeline's tools
-and data), looked up among those its publisher can see; a public lego only among public legos, so a
-public lego never depends on a private one. Only the problems the new lego brings are Invalid.
+Checks: the lego is validated against the legos it references (a tool's datatypes, a data lego's datatype,
+a pipeline's tools, data and the datatypes they carry), looked up among those its publisher can see; a
+public lego only among public legos, so a public lego never depends on a private one. Only the problems
+the new lego brings are Invalid.
+
+Withdrawn: the owners of a data lego's id may withdraw a version. It is left out of listings and of what
+new legos may reference; reading it by id and version still answers, with when it was withdrawn.
 """
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import Connection, Engine, insert, or_, select, tuple_
+from sqlalchemy import Connection, Engine, insert, or_, select, tuple_, update
 from sqlalchemy.exc import DataError, IntegrityError
 
 from hydrowf_core.models import DataLego, DataSource, Lego, Pipeline, ToolLego
 from hydrowf_core.models.lego import Visibility
 from hydrowf_core.registry import check
 
-from hydrowf_registry.db import lego_ids, legos
+from hydrowf_registry.db import lego_ids, legos, now
 
 LOGGER = logging.getLogger(__name__)
 LEGO = TypeAdapter(Lego)
@@ -54,6 +60,10 @@ class NotAllowed(Exception):
     """The id belongs to someone else, or the owner group isn't the publisher's (403)."""
 
 
+class NotFound(Exception):
+    """No such lego the caller may see (404)."""
+
+
 class Invalid(Exception):
     """The lego doesn't fit: its problems, each a sentence (422)."""
 
@@ -71,16 +81,18 @@ def version_key(version: str) -> tuple:
 
 
 def references(lego: Lego) -> tuple[set[tuple[str, str]], set[str]]:
-    """The (id, version) keys and the data ids `lego` points at: what check() needs besides the lego."""
+    """The (id, version) keys and the datatype ids `lego` points at: what check() needs besides the lego."""
     keys: set[tuple[str, str]] = set()
-    data_ids: set[str] = set()
-    if isinstance(lego, ToolLego):              # a port's data lego, or the formats an output can write
-        data_ids = {data for port in lego.inputs + lego.outputs for data in port.choices}
+    datatype_ids: set[str] = set()
+    if isinstance(lego, ToolLego):              # a port's datatype, or the formats an output can write
+        datatype_ids = {data for port in lego.inputs + lego.outputs for data in port.choices}
+    elif isinstance(lego, DataLego):
+        keys.add(lego.type.key())
     elif isinstance(lego, Pipeline):
         for step in lego.steps:
             keys.add(step.tool.key())
             keys |= {src.data.key() for src in step.inputs.values() if isinstance(src, DataSource)}
-    return keys, data_ids
+    return keys, datatype_ids
 
 
 class Store:
@@ -92,9 +104,14 @@ class Store:
         public = legos.c.visibility == Visibility.PUBLIC.value
         return or_(public, legos.c.owner == caller) if caller else public
 
+    @staticmethod
+    def _listed(caller: str | None):
+        """What `caller` may see and nobody withdrew: listings, and what a new lego may reference."""
+        return Store._visible_to(caller) & legos.c.withdrawn_at.is_(None)
+
     def visible(self, caller: str | None, kind: str | None = None, id: str | None = None) -> list[dict]:
-        """The stored legos `caller` may see, by id then version (oldest first)."""
-        query = select(legos.c.id, legos.c.version, legos.c.body).where(self._visible_to(caller))
+        """The stored legos `caller` may see, not withdrawn, by id then version (oldest first)."""
+        query = select(legos.c.id, legos.c.version, legos.c.body).where(self._listed(caller))
         if kind:
             query = query.where(legos.c.kind == kind)
         if id:
@@ -103,34 +120,57 @@ class Store:
             rows = conn.execute(query).all()
         return [row.body for row in sorted(rows, key=lambda row: (row.id, version_key(row.version)))]
 
-    def get(self, id: str, version: str, caller: str | None) -> dict | None:
-        query = select(legos.c.body).where(legos.c.id == id, legos.c.version == version, self._visible_to(caller))
+    def get(self, id: str, version: str, caller: str | None) -> tuple[dict, datetime | None] | None:
+        """(the stored lego, when it was withdrawn or None), if `caller` may see it; withdrawn ones too."""
+        query = select(legos.c.body, legos.c.withdrawn_at).where(
+            legos.c.id == id, legos.c.version == version, self._visible_to(caller))
         with self.engine.connect() as conn:
-            return conn.scalar(query)
+            row = conn.execute(query).first()
+        return (row.body, row.withdrawn_at) if row else None
+
+    def withdraw(self, id: str, version: str, by: Publisher) -> None:
+        """Withdraw a data version: its id's owners only (NotAllowed for anyone else who can see it,
+        NotFound for a lego they can't see), data only (Invalid). Withdrawing it again changes nothing."""
+        with self.engine.begin() as conn:
+            row = conn.execute(select(legos.c.kind, lego_ids.c.owner, lego_ids.c.owner_group)
+                               .join(lego_ids, lego_ids.c.id == legos.c.id)
+                               .where(legos.c.id == id, legos.c.version == version,
+                                      self._visible_to(by.sub))).first()
+            if row is None:
+                raise NotFound(f"no lego {id}@{version}")
+            if not (row.owner_group in by.groups if row.owner_group else row.owner == by.sub):
+                raise NotAllowed(f"{id} belongs to someone else; only its owners withdraw its versions")
+            if row.kind != "data":
+                raise Invalid([f"{id} is a {row.kind} lego; only data versions are withdrawn"])
+            conn.execute(update(legos).where(legos.c.id == id, legos.c.version == version,
+                                             legos.c.withdrawn_at.is_(None)).values(withdrawn_at=now()))
 
     def _referenced(self, conn: Connection, lego: Lego, sub: str) -> list[Lego]:
         """The legos `lego` references that it may use: public ones for a public lego, else also `sub`'s.
-        A pipeline's also include its tools' data legos: whether a link may be read in place depends on how
-        the data it carries is stored (check_pipeline's linked_read_problem)."""
-        keys, data_ids = references(lego)
+        A pipeline's also include the datatypes its tools carry (whether a link may be read in place depends
+        on how the datatype stores it: check_pipeline's linked_read_problem) and its data legos' datatypes."""
+        keys, datatype_ids = references(lego)
         caller = None if lego.visibility == Visibility.PUBLIC else sub
-        found = self._load(conn, keys, data_ids, caller)
+        found = self._load(conn, keys, datatype_ids, caller)
         if isinstance(lego, Pipeline):
             carried = {data for tool in found if isinstance(tool, ToolLego)
                        for port in tool.inputs + tool.outputs for data in port.choices}
-            found += self._load(conn, set(), carried - data_ids, caller)
+            types = {data.type.key() for data in found if isinstance(data, DataLego)}
+            found += self._load(conn, types - keys, carried - datatype_ids, caller)
         return found
 
-    def _load(self, conn: Connection, keys: set[tuple[str, str]], data_ids: set[str], caller: str | None) -> list[Lego]:
-        """The legos at `keys` and every version of the data legos `data_ids` that `caller` may see."""
-        if not keys and not data_ids:
+    def _load(self, conn: Connection, keys: set[tuple[str, str]], datatype_ids: set[str],
+              caller: str | None) -> list[Lego]:
+        """The legos at `keys` and every version of the datatypes `datatype_ids` that `caller` may see and
+        nobody withdrew."""
+        if not keys and not datatype_ids:
             return []
         wanted = []
         if keys:
             wanted.append(tuple_(legos.c.id, legos.c.version).in_(list(keys)))
-        if data_ids:
-            wanted.append(legos.c.id.in_(list(data_ids)) & (legos.c.kind == "data"))
-        query = select(legos.c.body).where(or_(*wanted), self._visible_to(caller))
+        if datatype_ids:
+            wanted.append(legos.c.id.in_(list(datatype_ids)) & (legos.c.kind == "datatype"))
+        query = select(legos.c.body).where(or_(*wanted), self._listed(caller))
         found = []
         for body in conn.scalars(query):
             try:
@@ -141,22 +181,19 @@ class Store:
 
     def _claim(self, conn: Connection, lego: Lego, by: Publisher, owner_group: str | None) -> None:
         """Claim `lego.id` for `by` (or `owner_group`) if it is new; else check `by` may add a version."""
-        data_kind = lego.data_kind if isinstance(lego, DataLego) else None
         row = conn.execute(select(lego_ids).where(lego_ids.c.id == lego.id)).mappings().first()
         if row is None:
             if owner_group and owner_group not in by.groups:
                 raise NotAllowed(f"you are not in the group {owner_group!r}")
-            conn.execute(insert(lego_ids).values(id=lego.id, kind=lego.kind, data_kind=data_kind,
-                                                 owner=by.sub, owner_group=owner_group))
+            conn.execute(insert(lego_ids).values(id=lego.id, kind=lego.kind, owner=by.sub, owner_group=owner_group))
             return
         allowed = row["owner_group"] in by.groups if row["owner_group"] else row["owner"] == by.sub
         if not allowed:                   # first: a non-owner learns nothing more about the id
             raise NotAllowed(f"{lego.id} belongs to someone else; only its owners publish new versions")
         if owner_group and owner_group != row["owner_group"]:
             raise Invalid([f"{lego.id}'s owner is set by its first version; owner_group can't change"])
-        if (row["kind"], row["data_kind"]) != (lego.kind, data_kind):
-            was = row["kind"] + (f" ({row['data_kind']})" if row["data_kind"] else "")
-            raise Invalid([f"{lego.id} is a {was} lego; a new version can't change its kind"])
+        if row["kind"] != lego.kind:
+            raise Invalid([f"{lego.id} is a {row['kind']} lego; a new version can't change its kind"])
 
     def add(self, lego: Lego, by: Publisher, owner_group: str | None = None) -> Lego:
         lego = lego.model_copy(update={"owner": by.sub})
