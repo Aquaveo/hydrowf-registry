@@ -599,3 +599,36 @@ def test_a_group_member_cant_withdraw_what_another_member_stored(client):
                   visibility="public")
     assert post(client, bobs, BOB, USU).status_code == 201
     assert client.delete("/legos/usu-hydrology/gpkg/1.1.0", headers=bearer(BOB, USU)).status_code == 204
+
+
+# ---- reserving groups' namespaces (seed --group)
+
+
+def test_a_reserved_groups_namespace_is_its_members_not_a_same_named_user(client, store):
+    assert store.reserve_group("ciroh") is True
+    assert store.reserve_group("ciroh") is False                  # again: nothing changes
+    response = post(client, lego_like(EXTERNAL, "ciroh/forcing"), CAROL, username="ciroh")
+    assert response.status_code == 403                            # the username came second
+    assert post(client, lego_like(EXTERNAL, "ciroh/forcing"), BOB, ["/ciroh"]).status_code == 201
+
+
+@pytest.mark.parametrize("name", ["hydrowf", "users", "Not_Valid", "a/b"])
+def test_only_a_group_name_can_be_reserved(store, name):
+    with pytest.raises(ValueError, match="can't be a group's namespace"):
+        store.reserve_group(name)
+
+
+def test_a_namespace_already_someone_elses_isnt_reserved_over(client, store):
+    assert post(client, lego_like(EXTERNAL, "alice/forcing")).status_code == 201
+    with pytest.raises(ValueError, match="reassign it by hand"):
+        store.reserve_group("alice")
+
+
+def test_the_seed_reserves_the_groups_it_is_given(engine, monkeypatch, capsys):
+    from hydrowf_registry import seed as seed_module
+    monkeypatch.setattr(seed_module, "engine_from_env", lambda: engine)
+    assert seed_module.main([str(LEGOS_FILE), "--group", "ciroh", "--group", "usu-hydrology"]) == 0
+    assert "groups reserved 2: ciroh usu-hydrology" in capsys.readouterr().out
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text("SELECT name, kind FROM namespaces")).all())
+    assert rows == {"hydrowf": "platform", "ciroh": "group", "usu-hydrology": "group"}

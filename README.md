@@ -57,7 +57,17 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
   reassigned: a group can't take a user's name or the reverse, and a username given to someone else later
   doesn't bring the namespace (it is the first user's `sub`). A username that can't be a namespace (an
   e-mail address) gives none: that user publishes under their groups. A name that is both a user's username
-  and one of their groups is the group's. Teams are Keycloak groups: add a
+  and one of their groups is the group's.
+- **Reserve every publishing group's namespace** when seeding (`--group`, below), so no user whose username
+  is the same name takes it first: usernames are chosen by users, groups by admins.
+- **Reassigning a namespace** (admin only, if one was taken by mistake), in the registry's database:
+
+  ```sql
+  UPDATE namespaces SET kind = 'group', sub = NULL, group_name = 'usu-hydrology' WHERE name = 'usu-hydrology';
+  ```
+
+  The new owners publish new versions from then on. Versions already stored keep their publisher (`owner`)
+  and visibility: a private version stays its publisher's alone until they withdraw it. Teams are Keycloak groups: add a
   person to the group and they publish under its namespace.
 - **Public tools name their own namespace's datatypes or `hydrowf/`'s only**, so nobody else decides how a
   public tool's outputs are stored (render uses a datatype's newest version).
@@ -82,7 +92,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 ```bash
 uv sync
 uv run alembic upgrade head                                   # SQLite: ./registry.db
-uv run python -m hydrowf_registry.seed ../hydrowf-platform/registry/legos.yaml
+uv run python -m hydrowf_registry.seed ../hydrowf-ogc/registry/legos.yaml --group usu-hydrology
 HYDROWF_OIDC_ISSUER=http://localhost:8080/realms/hydrowf HYDROWF_OIDC_AUDIENCE=hydrowf-api \
   uv run uvicorn --factory hydrowf_registry.app:app_from_env --port 8002
 ```

@@ -284,6 +284,22 @@ class Store:
             conn.execute(insert(namespaces).values(name=namespace, kind=kind, **values))
         return None
 
+    def reserve_group(self, group: str) -> bool:
+        """Record `group`'s namespace as the Keycloak group's before anyone publishes under it, so no user whose
+        username is the same name can take it first. True when recorded now, False when it already was the
+        group's; ValueError for a name that can't be a group namespace or is already someone else's."""
+        if not NAMESPACE_RULE.fullmatch(group) or group in RESERVED_NAMESPACES or group == PLATFORM_NAMESPACE:
+            raise ValueError(f"{group!r} can't be a group's namespace")
+        with self.engine.begin() as conn:
+            row = conn.execute(select(namespaces).where(namespaces.c.name == group)).mappings().first()
+            if row is None:
+                conn.execute(insert(namespaces).values(name=group, kind="group", group_name=group))
+                return True
+            if row["kind"] == "group" and row["group_name"] == group:
+                return False
+            raise ValueError(f"{group}/ is already recorded as {row['kind']} "
+                             f"{row['sub'] or row['group_name']}'s; reassign it by hand (README)")
+
     def _claim(self, conn: Connection, lego: Lego, by: Publisher) -> None:
         """Check `by` may publish under `lego.id`'s namespace (recording it the first time), then that a new
         version keeps the id's kind (fixed by its first version)."""
