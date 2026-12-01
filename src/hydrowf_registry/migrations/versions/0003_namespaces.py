@@ -7,7 +7,7 @@ again and seeded, not upgraded (hydrowf-core docs/design/namespaces.md). Nothing
 Revision ID: 0003
 Revises: 0002
 """
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 revision = "0003"
@@ -17,7 +17,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    if op.get_bind().execute(sa.text("SELECT count(*) FROM legos")).scalar():
+    if not context.is_offline_mode() and op.get_bind().execute(sa.text("SELECT count(*) FROM legos")).scalar():
         raise RuntimeError("0003 namespaces: this database holds legos stored without namespaces; create it "
                            "again and seed it (hydrowf-core docs/design/namespaces.md), it can't be upgraded")
     op.create_table(

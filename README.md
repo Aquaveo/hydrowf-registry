@@ -141,9 +141,10 @@ uv run pytest
 
 ## Known gaps
 
-- **No deleting or deprecating** a lego version yet, and no handing an id to another owner or group.
-- **Names are first come, first served.** Anyone signed in can claim a new id for a pipeline or external
-  data; an admin who can reassign ids comes later.
+- **No deprecating** a lego version (data versions can be withdrawn), and a namespace is reassigned only by
+  hand, in SQL (above).
+- **Namespaces are first come, first served** for usernames: reserve every publishing group's namespace when
+  seeding (`--group`), so a same-named user can't take it first.
 - **No per-user quota** on how many legos one caller publishes.
 - **External data URLs are checked by name only.** hydrowf-core refuses localhost, private, link-local
   and numeric hosts, but a public name can still resolve to an internal address: whatever fetches these
