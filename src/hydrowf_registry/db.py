@@ -1,11 +1,12 @@
-"""Where legos are stored: `lego_ids` (who owns each id, and its kind) and `legos` (one row per version).
+"""Where legos are stored: `namespaces` (whose each namespace is), `lego_ids` (each id's kind) and `legos` (one
+row per version).
 
     engine = engine_from_env()       # DATABASE_URL; SQLite in the working directory without it
 
 SQLite for local development, Postgres on a cluster (DATABASE_URL=postgresql+psycopg://...). The
 schema is created and changed by Alembic (migrations/, `alembic upgrade head`); `create_schema` is for
 tests only. Rows are never updated, except to withdraw a data version (withdrawn_at): a lego version is
-immutable, and so is who owns an id.
+immutable, and so is whose a namespace is.
 """
 from __future__ import annotations
 
@@ -24,21 +25,31 @@ def now() -> datetime:
 
 metadata = MetaData()
 
-# An id belongs to whoever published its first version: that user alone, or the members of owner_group
-# when it is set. The first version also fixes its kind for good. The primary key makes
-# the database decide who claimed an id first.
+# A namespace (the part of a lego id before "/", design namespaces.md) belongs to whoever first published under
+# it: the platform (`hydrowf`, the tool-authors group), a Keycloak group (its members), or a user (their
+# Keycloak `sub`, whose username it is). It is never reassigned: a group can't take a user's name, nor a user a
+# group's, and a username given to someone else later doesn't bring the namespace with it.
+namespaces = Table(
+    "namespaces", metadata,
+    Column("name", String(39), primary_key=True),       # core's Namespace: at most 39 characters
+    Column("kind", String(16), nullable=False),          # platform, group, user
+    Column("sub", String(255)),                          # user: the Keycloak sub it belongs to
+    Column("group_name", String(255)),                   # group (and platform): the Keycloak group
+    Column("created_at", DateTime(timezone=True), nullable=False, default=now),
+)
+
+# An id's first version fixes its kind for good (a datatype stays a datatype). Who may publish new versions
+# is its namespace's owners. The primary key makes the database decide which first version won.
 lego_ids = Table(
     "lego_ids", metadata,
-    Column("id", String(63), primary_key=True),          # LegoId: at most 63 characters
+    Column("id", String(103), primary_key=True),         # LegoId: <namespace>/<name>, at most 103 characters
     Column("kind", String(16), nullable=False),          # tool, datatype, data, pipeline
-    Column("owner", String(255), nullable=False),        # the Keycloak sub that published the first version
-    Column("owner_group", String(255)),                  # a Keycloak group whose members publish new versions
     Column("created_at", DateTime(timezone=True), nullable=False, default=now),
 )
 
 legos = Table(
     "legos", metadata,
-    Column("id", String(63), ForeignKey("lego_ids.id"), primary_key=True),
+    Column("id", String(103), ForeignKey("lego_ids.id"), primary_key=True),
     Column("version", String(MAX_VERSION), primary_key=True),
     Column("kind", String(16), nullable=False),
     Column("owner", String(255), nullable=False),        # the Keycloak sub that published this version

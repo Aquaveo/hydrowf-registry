@@ -2,34 +2,36 @@
 
     store = Store(engine)
     store.visible(caller_sub)                         # the legos (as stored JSON) a caller may see
-    store.get("ngiab-run", "2.1.0", caller_sub)       # Stored(body, withdrawn_at), or None
-    store.add(lego, Publisher(sub, groups), owner_group=None)   # the stored lego, or an error below
-    store.withdraw("my-run", "1.0.0", Publisher(sub, groups))   # a data version: its id's owners, who may publish there
+    store.get("hydrowf/ngiab-run", "2.1.0", caller_sub)   # Stored(body, withdrawn_at), or None
+    store.add(lego, Publisher(sub, groups, username))     # the stored lego, or an error below
+    store.withdraw("alice/my-run", "1.0.0", publisher)    # a data version: its namespace's owners, who may publish
 
 Visibility: a caller sees public legos and their own. `group` counts as `owner` until groups can share.
 Someone else's private lego reads as missing, the same as one that doesn't exist. Reads return the
 JSON stored at publish time without validating it again, so a later, stricter hydrowf-core can't make
 old rows unreadable.
 
-Ids: the first version of an id claims it (lego_ids) for its publisher, or for `owner_group` when given
-(the publisher must be in it), and fixes its kind. New versions come from that publisher, or from any
-member of the owner group; the kind can't change. NotAllowed otherwise.
+Namespaces (design hydrowf-core namespaces.md): an id is <namespace>/<name>, and the namespace says who may
+publish it: `hydrowf`, the tool-authors group; a top-level Keycloak group, its members; a username, that user.
+The first publish under a namespace records whose it is (the namespaces table), and it is never reassigned.
+An id's first version fixes its kind (lego_ids); the kind can't change. NotAllowed otherwise.
 
-Versions are immutable: an existing (id, version) is Duplicate, told only to the id's owners (anyone else
-gets NotAllowed first, so private versions can't be probed).
+Versions are immutable: an existing (id, version) is Duplicate, told only to the namespace's owners (anyone
+else gets NotAllowed first, so private versions can't be probed).
 
 Checks: the lego is validated against the legos it references (a tool's datatypes, a data lego's datatype,
 a pipeline's tools, data and the datatypes they carry), looked up among those its publisher can see; a
 public lego only among public legos, so a public lego never depends on a private one. Only the problems
 the new lego brings are Invalid.
 
-Withdrawn: the owners of a data lego's id may withdraw a version, if they may also publish where its bytes
-are (publish_problem: never another user's users/<sub>/). It is left out of listings and of what
+Withdrawn: the owners of a data lego's namespace may withdraw a version, if they may also publish where its
+bytes are (publish_problem: never another user's users/<sub>/). It is left out of listings and of what
 new legos may reference; reading it by id and version still answers, with when it was withdrawn.
 """
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import NamedTuple
@@ -39,20 +41,36 @@ from sqlalchemy import Connection, Engine, insert, or_, select, tuple_, update
 from sqlalchemy.exc import DataError, IntegrityError
 
 from hydrowf_core.models import DataLego, DataSource, Lego, Pipeline, ToolLego
-from hydrowf_core.models.lego import Visibility
+from hydrowf_core.models.lego import NAMESPACE, RESERVED_NAMESPACES, Visibility, namespace_of
 from hydrowf_core.registry import check
 
-from hydrowf_registry.db import lego_ids, legos, now
+from hydrowf_registry.db import lego_ids, legos, namespaces, now
 
 LOGGER = logging.getLogger(__name__)
 LEGO = TypeAdapter(Lego)
 TOOL_AUTHORS = "tool-authors"             # the Keycloak group that deploys tools and platform data
+PLATFORM_NAMESPACE = "hydrowf"            # the platform's namespace: tool-authors publish under it
+NAMESPACE_RULE = re.compile(NAMESPACE)
 
 
 @dataclass(frozen=True)
 class Publisher:
     sub: str                              # the Keycloak user id
     groups: frozenset[str] = frozenset()
+    username: str | None = None           # the token's preferred_username: the user's own namespace
+
+    @property
+    def own_namespace(self) -> str | None:
+        """The namespace that is the user's own: their username, lower-cased, when it can be one (not an
+        e-mail address, not reserved, not the platform's)."""
+        name = self.username.lower() if self.username and self.username.isascii() else ""   # no Unicode folds
+        ok = NAMESPACE_RULE.fullmatch(name) and name not in RESERVED_NAMESPACES and name != PLATFORM_NAMESPACE
+        return name if ok else None
+
+    @property
+    def group_namespaces(self) -> frozenset[str]:
+        """The namespaces of the user's top-level groups (subgroups give none)."""
+        return frozenset(g for g in self.groups if "/" not in g and NAMESPACE_RULE.fullmatch(g))
 
 
 def publish_problem(lego: Lego, caller: Publisher) -> str | None:
@@ -85,7 +103,7 @@ class Duplicate(Exception):
 
 
 class NotAllowed(Exception):
-    """The id belongs to someone else, or the owner group isn't the publisher's (403)."""
+    """The namespace belongs to someone else, or the lego is of a kind or place the caller may not publish (403)."""
 
 
 class NotFound(Exception):
@@ -98,6 +116,21 @@ class Invalid(Exception):
     def __init__(self, problems: list[str]):
         super().__init__("; ".join(problems))
         self.problems = problems
+
+
+def platform_tool_problem(lego: Lego) -> str | None:
+    """Why a public tool may not name the datatypes it names: only its own namespace's or the platform's, so
+    nobody else decides how a public tool's outputs are stored (render uses a datatype's newest version, which
+    only its namespace's owners publish). design namespaces.md 4."""
+    if not isinstance(lego, ToolLego) or lego.visibility != Visibility.PUBLIC:
+        return None
+    allowed = {namespace_of(lego.id), PLATFORM_NAMESPACE}
+    foreign = sorted({d for port in lego.inputs + lego.outputs for d in port.choices
+                      if namespace_of(d) not in allowed})
+    if foreign:
+        return (f"tool {lego.id}: a public tool names datatypes of its own namespace or {PLATFORM_NAMESPACE}/ "
+                f"only, not {', '.join(foreign)}")
+    return None
 
 
 def version_key(version: str) -> tuple:
@@ -137,13 +170,16 @@ class Store:
         """What `caller` may see and nobody withdrew: listings, and what a new lego may reference."""
         return Store._visible_to(caller) & legos.c.withdrawn_at.is_(None)
 
-    def visible(self, caller: str | None, kind: str | None = None, id: str | None = None) -> list[dict]:
+    def visible(self, caller: str | None, kind: str | None = None, id: str | None = None,
+                namespace: str | None = None) -> list[dict]:
         """The stored legos `caller` may see, not withdrawn, by id then version (oldest first)."""
         query = select(legos.c.id, legos.c.version, legos.c.body).where(self._listed(caller))
         if kind:
             query = query.where(legos.c.kind == kind)
         if id:
             query = query.where(legos.c.id == id)
+        if namespace:
+            query = query.where(legos.c.id.startswith(f"{namespace}/", autoescape=True))
         with self.engine.connect() as conn:
             rows = conn.execute(query).all()
         return [row.body for row in sorted(rows, key=lambda row: (row.id, version_key(row.version)))]
@@ -162,21 +198,19 @@ class Store:
         return Stored(row.body, withdrawn)
 
     def withdraw(self, id: str, version: str, by: Publisher) -> None:
-        """Withdraw a data version: its id's owners only, and only one who may publish where its bytes are
+        """Withdraw a data version: its namespace's owners only, and only one who may publish where its bytes are
         (publish_problem: a group member can't withdraw a version stored under another user's users/<sub>/,
         whose bytes hydrowf-ogc then deletes). NotFound for a lego they can't see, NotAllowed for anyone else
         who can, Invalid for a lego that isn't data. Withdrawing it again changes nothing. A pipeline
         published while this commits may still name the version; running it is refused (hydrowf-ogc)."""
         with self.engine.begin() as conn:
-            row = conn.execute(select(legos.c.kind, legos.c.body, legos.c.owner.label("published_by"),
-                                      lego_ids.c.owner, lego_ids.c.owner_group)
-                               .join(lego_ids, lego_ids.c.id == legos.c.id)
+            row = conn.execute(select(legos.c.kind, legos.c.body, legos.c.owner.label("published_by"))
                                .where(legos.c.id == id, legos.c.version == version,
                                       self._visible_to(by.sub))).first()
             if row is None:
                 raise NotFound(f"no lego {id}@{version}")
-            if not (row.owner_group in by.groups if row.owner_group else row.owner == by.sub):
-                raise NotAllowed(f"{id} belongs to someone else; only its owners withdraw its versions")
+            if self._namespace_problem(conn, namespace_of(id), by, record=False):
+                raise NotAllowed(f"{namespace_of(id)}/ is someone else's; only its owners withdraw its versions")
             if row.kind != "data":
                 raise Invalid([f"{id} is a {row.kind} lego; only data versions are withdrawn"])
             try:
@@ -222,30 +256,74 @@ class Store:
                 LOGGER.warning("lego %s@%s no longer validates: %s", body.get("id"), body.get("version"), err)
         return found
 
-    def _claim(self, conn: Connection, lego: Lego, by: Publisher, owner_group: str | None) -> None:
-        """Claim `lego.id` for `by` (or `owner_group`) if it is new; else check `by` may add a version."""
+    def _namespace_problem(self, conn: Connection, namespace: str, by: Publisher, record: bool) -> str | None:
+        """Why `by` may not publish under `namespace`, or None. A namespace nobody has used yet is `by`'s to
+        take if it is the platform's and they are a tool-author, one of their top-level groups, or their own
+        username (a group wins when it is both: one member can't take a group's namespace for themselves);
+        with `record`, taking it is written down, and it is never reassigned."""
+        row = conn.execute(select(namespaces).where(namespaces.c.name == namespace)).mappings().first()
+        if row is not None:
+            if row["kind"] == "user":
+                return None if row["sub"] == by.sub else f"{namespace}/ is another user's namespace"
+            return None if row["group_name"] in by.groups else f"{namespace}/ is the {row['group_name']} group's"
+        if namespace == PLATFORM_NAMESPACE:
+            kind, values = "platform", {"group_name": TOOL_AUTHORS}
+            if TOOL_AUTHORS not in by.groups:
+                return f"{namespace}/ is the platform's: publishing under it needs the {TOOL_AUTHORS} group"
+        elif namespace in by.group_namespaces:
+            kind, values = "group", {"group_name": namespace}
+        elif namespace == by.own_namespace:
+            kind, values = "user", {"sub": by.sub}
+        else:
+            own = by.own_namespace
+            why = (f" (yours is {own}/)" if own else
+                   " (your token carries no preferred_username: the profile scope)" if by.username is None else
+                   " (your username can't be a namespace)")
+            return f"{namespace}/ is neither your username nor one of your groups{why}"
+        if record:
+            conn.execute(insert(namespaces).values(name=namespace, kind=kind, **values))
+        return None
+
+    def reserve_group(self, group: str) -> bool:
+        """Record `group`'s namespace as the Keycloak group's before anyone publishes under it, so no user whose
+        username is the same name can take it first. True when recorded now, False when it already was the
+        group's; ValueError for a name that can't be a group namespace or is already someone else's."""
+        if not NAMESPACE_RULE.fullmatch(group) or group in RESERVED_NAMESPACES or group == PLATFORM_NAMESPACE:
+            raise ValueError(f"{group!r} can't be a group's namespace")
+        try:
+            with self.engine.begin() as conn:
+                row = conn.execute(select(namespaces).where(namespaces.c.name == group)).mappings().first()
+                if row is None:
+                    conn.execute(insert(namespaces).values(name=group, kind="group", group_name=group))
+                    return True
+        except IntegrityError:             # a first publish under it committed in between: ask again
+            return self.reserve_group(group)
+        if row["kind"] == "group" and row["group_name"] == group:
+            return False
+        raise ValueError(f"{group}/ is already recorded as {row['kind']} "
+                         f"{row['sub'] or row['group_name']}'s; reassign it by hand (README)")
+
+    def _claim(self, conn: Connection, lego: Lego, by: Publisher) -> None:
+        """Check `by` may publish under `lego.id`'s namespace (recording it the first time), then that a new
+        version keeps the id's kind (fixed by its first version)."""
+        if problem := self._namespace_problem(conn, namespace_of(lego.id), by, record=True):
+            raise NotAllowed(problem)      # first: a non-owner learns nothing more about the id
         row = conn.execute(select(lego_ids).where(lego_ids.c.id == lego.id)).mappings().first()
         if row is None:
-            if owner_group and owner_group not in by.groups:
-                raise NotAllowed(f"you are not in the group {owner_group!r}")
-            conn.execute(insert(lego_ids).values(id=lego.id, kind=lego.kind, owner=by.sub, owner_group=owner_group))
-            return
-        allowed = row["owner_group"] in by.groups if row["owner_group"] else row["owner"] == by.sub
-        if not allowed:                   # first: a non-owner learns nothing more about the id
-            raise NotAllowed(f"{lego.id} belongs to someone else; only its owners publish new versions")
-        if owner_group and owner_group != row["owner_group"]:
-            raise Invalid([f"{lego.id}'s owner is set by its first version; owner_group can't change"])
-        if row["kind"] != lego.kind:
+            conn.execute(insert(lego_ids).values(id=lego.id, kind=lego.kind))
+        elif row["kind"] != lego.kind:
             raise Invalid([f"{lego.id} is a {row['kind']} lego; a new version can't change its kind"])
 
-    def add(self, lego: Lego, by: Publisher, owner_group: str | None = None) -> Lego:
+    def add(self, lego: Lego, by: Publisher) -> Lego:
         lego = lego.model_copy(update={"owner": by.sub})
         key = f"{lego.id}@{lego.version}"
         try:
             with self.engine.begin() as conn:            # one transaction: the claim and the version together
-                self._claim(conn, lego, by, owner_group)  # first: a non-owner can't probe which versions exist
+                self._claim(conn, lego, by)              # first: a non-owner can't probe which versions exist
                 if conn.scalar(select(legos.c.id).where(legos.c.id == lego.id, legos.c.version == lego.version)):
                     raise Duplicate(f"{key} exists; publish a new version")
+                if problem := platform_tool_problem(lego):
+                    raise Invalid([problem])
                 referenced = self._referenced(conn, lego, by.sub)
                 before = set(check(referenced))
                 problems = [p for p in check(referenced + [lego]) if p not in before]
@@ -255,7 +333,7 @@ class Store:
                     id=lego.id, version=lego.version, kind=lego.kind, owner=by.sub,
                     visibility=lego.visibility.value, body=lego.model_dump(mode="json")))
         except IntegrityError as err:      # a concurrent publish took this id or version first
-            raise Duplicate(f"{key} (or its id) was just taken; try again") from err
+            raise Duplicate(f"{key}, its id or its namespace was just taken; try again") from err
         except DataError as err:           # a value the database won't hold; its own words stay in the log
             LOGGER.warning("publishing %s: %s", key, err.orig)
             raise Invalid(["a value is too long for the registry's database"]) from err

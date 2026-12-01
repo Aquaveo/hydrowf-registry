@@ -16,10 +16,11 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 | Route | Who | What |
 |---|---|---|
 | `GET /legos?kind=tool\|datatype\|data\|pipeline` | anyone | The legos the caller may see: public ones and their own, not withdrawn |
-| `GET /legos/{id}` | anyone | That lego's versions, oldest first, not withdrawn |
-| `GET /legos/{id}/{version}` | anyone | One lego; a withdrawn one with a `Withdrawn-At` header |
-| `POST /legos[?owner_group=<group>]` | a bearer token | Publishes one lego version (201, `Location`) |
-| `DELETE /legos/{id}/{version}` | the id's owners | Withdraws a data version (204) |
+| `GET /legos?namespace=<ns>` | anyone | The same, under one namespace |
+| `GET /legos/{ns}/{name}` | anyone | That lego's versions, oldest first, not withdrawn |
+| `GET /legos/{ns}/{name}/{version}` | anyone | One lego; a withdrawn one with a `Withdrawn-At` header |
+| `POST /legos` | a bearer token | Publishes one lego version (201, `Location`) |
+| `DELETE /legos/{ns}/{name}/{version}` | the namespace's owners | Withdraws a data version (204) |
 | `GET /docs`, `GET /openapi.json` | anyone | The API, with the lego schemas |
 
 - **Visibility.** A caller sees public legos and their own. Someone else's private lego is 404, the
@@ -43,15 +44,37 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
   and what new legos may reference; reading it by id and version still answers, with `Withdrawn-At`, its
   body as published, so past runs still read what it was. Tools, datatypes and pipelines aren't withdrawn.
 
-- **Ids have owners.** The first version of an id claims it for its publisher, or, with
-  `?owner_group=<group>`, for a Keycloak group the publisher is in. After that, only that publisher, or
-  any member of that group, publishes new versions (403 for anyone else), and the group can't change.
-  The platform's legos (the seed's) are owned by the `tool-authors` group. Teams are Keycloak groups:
-  add a person to the group and they can publish every lego it owns.
+- **Ids are `<namespace>/<name>`, and the namespace is the owner** (hydrowf-core
+  `docs/design/namespaces.md`):
+
+  | Namespace | Who publishes under it |
+  |---|---|
+  | `hydrowf` | the `tool-authors` group (the platform; the seed's legos) |
+  | a top-level Keycloak group, e.g. `usu-hydrology` | its members |
+  | a username (the token's `preferred_username`, lower-cased) | that user |
+
+  The first publish under a namespace records whose it is (the `namespaces` table), and it is never
+  reassigned: a group can't take a user's name or the reverse, and a username given to someone else later
+  doesn't bring the namespace (it is the first user's `sub`). A username that can't be a namespace (an
+  e-mail address) gives none: that user publishes under their groups. A name that is both a user's username
+  and one of their groups is the group's.
+- **Reserve every publishing group's namespace** when seeding (`--group`, below), so no user whose username
+  is the same name takes it first: usernames are chosen by users, groups by admins.
+- **Reassigning a namespace** (admin only, if one was taken by mistake), in the registry's database:
+
+  ```sql
+  UPDATE namespaces SET kind = 'group', sub = NULL, group_name = 'usu-hydrology' WHERE name = 'usu-hydrology';
+  ```
+
+  The new owners publish new versions from then on. Versions already stored keep their publisher (`owner`)
+  and visibility: a private version stays its publisher's alone until they withdraw it. Teams are Keycloak groups: add a
+  person to the group and they publish under its namespace.
+- **Public tools name their own namespace's datatypes or `hydrowf/`'s only**, so nobody else decides how a
+  public tool's outputs are stored (render uses a datatype's newest version).
 - **An id's kind is fixed** by its first version: a tool stays a tool, a datatype stays a datatype (422).
-- **Versions are immutable.** Publishing an existing `id@version` is 409 for the id's owners; anyone else
-  gets the 403 above first, so nobody can probe which versions of a private id exist. Ids are one
-  namespace, so a taken id still shows as taken (403). A change is a new version, of at most 32 characters.
+- **Versions are immutable.** Publishing an existing `id@version` is 409 for the namespace's owners; anyone
+  else gets the 403 above first, so nobody can probe which versions of a private id exist. A change is a new
+  version, of at most 32 characters.
 - **Checks.** The models validate a lego (422), then `registry.check` runs it against the legos it
   references (a tool's datatypes, a data lego's datatype, a pipeline's tools, data and the datatypes they
   carry), found among those its publisher can see, not withdrawn;
@@ -69,7 +92,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 ```bash
 uv sync
 uv run alembic upgrade head                                   # SQLite: ./registry.db
-uv run python -m hydrowf_registry.seed ../hydrowf-platform/registry/legos.yaml
+uv run python -m hydrowf_registry.seed ../hydrowf-ogc/registry/legos.yaml --group usu-hydrology
 HYDROWF_OIDC_ISSUER=http://localhost:8080/realms/hydrowf HYDROWF_OIDC_AUDIENCE=hydrowf-api \
   uv run uvicorn --factory hydrowf_registry.app:app_from_env --port 8002
 ```
@@ -94,6 +117,8 @@ tools and pipelines. Seeding again skips what is stored; a stored version whose 
 
 ## Keycloak
 
+- Usernames that don't change ("Edit username" off), since a username is a namespace; the token carries it
+  as `preferred_username` (the `profile` scope).
 - The `tool-authors` group, and a **group membership mapper** on each calling client that writes the
   `groups` claim into access tokens, with **"Full group path" on**. With it off, Keycloak sends bare
   names, and a subgroup called `tool-authors` under any parent looks like the real group.
@@ -116,9 +141,10 @@ uv run pytest
 
 ## Known gaps
 
-- **No deleting or deprecating** a lego version yet, and no handing an id to another owner or group.
-- **Names are first come, first served.** Anyone signed in can claim a new id for a pipeline or external
-  data; an admin who can reassign ids comes later.
+- **No deprecating** a lego version (data versions can be withdrawn), and a namespace is reassigned only by
+  hand, in SQL (above).
+- **Namespaces are first come, first served** for usernames: reserve every publishing group's namespace when
+  seeding (`--group`), so a same-named user can't take it first.
 - **No per-user quota** on how many legos one caller publishes.
 - **External data URLs are checked by name only.** hydrowf-core refuses localhost, private, link-local
   and numeric hosts, but a public name can still resolve to an internal address: whatever fetches these

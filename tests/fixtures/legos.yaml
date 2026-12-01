@@ -1,30 +1,30 @@
 # Registry entries from different domains; none needs platform code.
 
 - kind: datatype
-  id: nwm-retrospective-forcing
+  id: hydrowf/nwm-retrospective-forcing
   version: 1.0.0
   title: NWM retrospective forcings (Zarr)
   visibility: public
   storage: {driver: external, format: zarr}
 
 - kind: data
-  id: nwm-retrospective-3.0-forcing
+  id: hydrowf/nwm-retrospective-3.0-forcing
   version: 1.0.0
   title: NWM 3.0 retrospective forcings (AWS open data)
   visibility: public
-  type: {id: nwm-retrospective-forcing, version: 1.0.0}
+  type: {id: hydrowf/nwm-retrospective-forcing, version: 1.0.0}
   url: s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/forcing/
 
 - kind: data
-  id: hydrofabric-v2.2
+  id: hydrowf/hydrofabric-v2.2
   version: 1.0.0
   title: Hydrofabric v2.2 (icefabric)
   visibility: public
-  type: {id: hydrofabric, version: 1.0.0}
+  type: {id: hydrowf/hydrofabric, version: 1.0.0}
   tables: {network: hydrofabric_v2.2.network}
 
 - kind: datatype
-  id: hydrofabric
+  id: hydrowf/hydrofabric
   version: 1.0.0
   title: Hydrofabric (icefabric schemas)
   visibility: public
@@ -37,7 +37,7 @@
         sort: [id]
 
 - kind: datatype
-  id: teehr.secondary-timeseries
+  id: hydrowf/teehr.secondary-timeseries
   version: 1.0.0
   title: Model time series (TEEHR schema)
   storage:
@@ -55,7 +55,7 @@
         sort: [location_id, value_time]
 
 - kind: datatype
-  id: fim.depth-grids
+  id: hydrowf/fim.depth-grids
   version: 1.0.0
   title: Flood depth grids
   storage:
@@ -65,33 +65,33 @@
     properties: {datetime: run.end, "proj:epsg": manifest.crs}
 
 - kind: tool
-  id: hydrofabric-subset
+  id: hydrowf/hydrofabric-subset
   version: 0.1.0
   title: Hydrofabric subset (upstream of a gage)
   image: ghcr.io/example/hydrofabric-subset:0.1.0
   command: [hydrofabric-subset]
   args: [--id, "{outlet}", --out, "{workdir}/region.gpkg"]
   inputs:
-    - {name: hydrofabric, type: dataset, data: hydrofabric}
+    - {name: hydrofabric, type: dataset, data: hydrowf/hydrofabric}
     - {name: outlet, type: string, pattern: '(gage|cat)-[0-9A-Za-z]+', description: "gage-… or cat-…"}
   outputs:
-    - {name: region, type: file, data: hydrofabric-gpkg, path: region.gpkg}
+    - {name: region, type: file, data: hydrowf/hydrofabric-gpkg, path: region.gpkg}
   runs_on: [argo]
 
 - kind: datatype
-  id: hydrofabric-gpkg
+  id: hydrowf/hydrofabric-gpkg
   version: 1.0.0
   title: Hydrofabric as a GeoPackage (ngen layout)
   storage: {driver: stac, format: other}
 
 - kind: datatype
-  id: hydrofabric-graph
+  id: hydrowf/hydrofabric-graph
   version: 1.0.0
   title: Hydrofabric network graph (igraph pickle)
   storage: {driver: stac, format: other}
 
 - kind: datatype
-  id: ngen-run
+  id: hydrowf/ngen-run
   version: 1.0.0
   title: NGIAB run folder
   storage: {driver: stac, format: other, archive: tgz}    # a working folder: one .tgz, its s3 URL in results
@@ -102,7 +102,7 @@
 
 # From hydrowf-tools nextgen/ngiab-preprocess (the spec it was copied from).
 - kind: tool
-  id: ngiab-preprocess
+  id: hydrowf/ngiab-preprocess
   version: 4.9.5
   title: NGIAB data preprocess
   image: ghcr.io/aquaveo/ngiab-preprocess@sha256:9f6f9429c01a3e99cd81c1d0a738efcdff658075903c10504094c311ab874d5d   # 4.9.5.dev2-02c4145
@@ -147,32 +147,32 @@
     - {name: nwm_gw, type: boolean, default: false}
     - {name: precip_max_gap, type: int, default: 6}
     - {name: run_name, type: string, default: ngen-run}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg,
        path: .ngiab/hydrofabric/v2.2/conus_nextgen.gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        path: .ngiab/hydrofabric/v2.2/conus_igraph_network.gpickle}
   outputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: "{run_name}"}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}
   cpu: 4
   ram_mb: 16384
 
 # From hydrowf-tools nextgen/ngiab-run/ngiab-run.cwl. No command: the image's ENTRYPOINT
 # (/ngen/HelloNGEN.sh) takes <run dir> auto <procs> local.
 - kind: tool
-  id: ngiab-run
+  id: hydrowf/ngiab-run
   version: 2.1.0
   title: NextGen run (NGIAB)
   image: awiciroh/ciroh-ngen-image@sha256:d5ee1a6c15c025f9be2f9ce140dd9cdc2e933bc30f531a41f180d45b15c8ab17
   args: ["{ngen_run}", auto, "{cpu}", local]
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
   outputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}   # same folder, outputs/ filled in
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}   # same folder, outputs/ filled in
   cpu: 4
   ram_mb: 2048
 
 - kind: datatype
-  id: ngen-cng
+  id: hydrowf/ngen-cng
   version: 1.0.0
   title: NGIAB run as cloud-native files (Parquet, Zarr, COG, manifest.json)
   storage: {driver: stac, format: other}
@@ -180,7 +180,7 @@
 # 2.0.0: also carries the run inputs as they are (run/), so cng-to-ngen can rebuild a run folder that
 # reruns exactly (hydrowf-tools nextgen/cng-to-ngen; ngiab-to-cng 0.3.0 and later)
 - kind: datatype
-  id: ngen-cng
+  id: hydrowf/ngen-cng
   version: 2.0.0
   title: NGIAB run as cloud-native files, rerunnable (Parquet, Zarr, COG, run/, manifest.json)
   storage: {driver: stac, format: other}
@@ -188,7 +188,7 @@
 # From hydrowf-tools nextgen/ngiab-to-cng. `command` repeats its ENTRYPOINT, so Argo's emissary
 # doesn't have to ask the registry for it (hydrowf-ogc docs/argo-findings.md).
 - kind: tool
-  id: ngiab-to-cng
+  id: hydrowf/ngiab-to-cng
   version: 0.1.0
   title: NGIAB run to cloud-native files
   image: ghcr.io/aquaveo/ngiab-to-cng@sha256:7a41fef9514ccf984625ed1a03e4f6f0c019d7bcce55f89164f6b7af64c3cb42   # 0.1.0
@@ -202,17 +202,17 @@
     - --configuration-name
     - "{configuration_name}"
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
     - {name: configuration_name, type: string, default: ngiab, pattern: '[A-Za-z0-9][A-Za-z0-9_-]*',   # read by argparse: never -x
        description: TEEHR configuration name}
   outputs:
-    - {name: cng, type: directory, data: ngen-cng, path: ngen-run_cng}
+    - {name: cng, type: directory, data: hydrowf/ngen-cng, path: ngen-run_cng}
   cpu: 1
   ram_mb: 2048
 
 # 0.3.0: manifest 0.3 with bbox, period and `rerun`; copies the run inputs as they are into run/
 - kind: tool
-  id: ngiab-to-cng
+  id: hydrowf/ngiab-to-cng
   version: 0.3.0
   title: NGIAB run to cloud-native files, rerunnable
   image: ghcr.io/aquaveo/ngiab-to-cng@sha256:9c689f6e244384f538a21a42fff65946d05e8262cf9d9525ff5e1734a71ca93c   # 0.3.0
@@ -226,28 +226,28 @@
     - --configuration-name
     - "{configuration_name}"
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
     - {name: configuration_name, type: string, default: ngiab, pattern: '[A-Za-z0-9][A-Za-z0-9_-]*',
        description: TEEHR configuration name}
   outputs:
-    - {name: cng, type: directory, data: ngen-cng, path: ngen-run_cng}
+    - {name: cng, type: directory, data: hydrowf/ngen-cng, path: ngen-run_cng}
   cpu: 1
   ram_mb: 2048
 
 # From hydrowf-tools nextgen/cng-to-ngen: copies run/ of an ngiab-to-cng 0.3.0+ output back into a run
 # folder, checking each file's SHA-256. `command` repeats its ENTRYPOINT, as for ngiab-to-cng.
 - kind: tool
-  id: cng-to-ngen
+  id: hydrowf/cng-to-ngen
   version: 0.1.0
   title: Cloud-native files back to an NGIAB run folder
   image: ghcr.io/aquaveo/cng-to-ngen@sha256:410f23c307dab44f735d839ed2d7005973c3aa92daa8ecf8630714f663c56b08   # 0.1.0
   command: [python, /app/cng_to_ngen.py]
   args: ["{cng}", --output, "{workdir}/ngen-run"]
   inputs:
-    - {name: cng, type: directory, data: ngen-cng, path: ngen-run_cng,
+    - {name: cng, type: directory, data: hydrowf/ngen-cng, path: ngen-run_cng,
        description: "from ngiab-to-cng 0.3.0 or later (its manifest lists `rerun`)"}
   outputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
   cpu: 1
   ram_mb: 512
 
@@ -256,7 +256,7 @@
 # folder to the output path and calibrates the copy (DDS, KGE against the gage's USGS observations):
 # the calibrated model_params go into config/realization.json, with a calibration/ folder beside it.
 - kind: tool
-  id: ngiab-calibrate
+  id: hydrowf/ngiab-calibrate
   version: 0.2.0
   title: NextGen calibration (ngiab-cal)
   image: ghcr.io/aquaveo/ngiab-calibrate@sha256:51a12857ac87b8b2a9decde21f9885370812752fc84816252e5f269258cef79b   # 0.2.0
@@ -273,7 +273,7 @@
     - "{warmup_days}"
     - "{calibration_ratio}"
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run,
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run,
        description: "CFE + Noah-OWP-Modular, the only formulation ngiab-cal calibrates"}
     - {name: gage, type: string, pattern: '(gage-)?[0-9A-Za-z]+',
        description: "USGS gage in the subset, 01031510 or gage-01031510"}
@@ -282,12 +282,12 @@
     - {name: calibration_ratio, type: float, default: 0.5,
        description: share of the period after warm-up used for calibration; the rest validates}
   outputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run_calibrated}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run_calibrated}
   cpu: 4
   ram_mb: 4096                                          # from the CWL; checked on the first kind run
 
 - kind: pipeline
-  id: ngiab-prepare
+  id: hydrowf/ngiab-prepare
   version: 0.1.0
   title: Subset the hydrofabric, then preprocess
   inputs:
@@ -296,12 +296,12 @@
     - {name: end, type: string}
   steps:
     - name: subset
-      tool: {id: hydrofabric-subset, version: 0.1.0}
+      tool: {id: hydrowf/hydrofabric-subset, version: 0.1.0}
       inputs:
-        hydrofabric: {data: {id: hydrofabric-v2.2, version: 1.0.0}}
+        hydrofabric: {data: {id: hydrowf/hydrofabric-v2.2, version: 1.0.0}}
         outlet: {input: outlet}
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {step: subset, output: region}
         feature: {input: outlet}
@@ -312,20 +312,20 @@
     run: {step: preprocess, output: ngen_run}
 
 - kind: pipeline
-  id: ngiab-simulation
+  id: hydrowf/ngiab-simulation
   version: 0.1.0
   title: Preprocess, run NextGen, convert to cloud-native files
   inputs:
     - {name: feature, type: string}
     - {name: start_date, type: string}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        description: "without it, the preprocessor builds the graph from the gpkg"}
     - {name: configuration_name, type: string, default: ngiab_cfe_default}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -333,11 +333,11 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
     - name: to-cng
-      tool: {id: ngiab-to-cng, version: 0.1.0}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.1.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
@@ -346,7 +346,7 @@
     cng: {step: to-cng, output: cng}
 
 - kind: pipeline
-  id: ngiab-calibration
+  id: hydrowf/ngiab-calibration
   version: 0.1.0
   title: Preprocess, calibrate, run NextGen with the calibrated parameters, convert to cloud-native files
   inputs:
@@ -356,15 +356,15 @@
        description: "gage-01031510: the subset outlet and the calibration gage"}
     - {name: start_date, type: string, description: "at least 2 years: warm-up, calibration, validation"}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true}
     - {name: iterations, type: int, default: 100}
     - {name: warmup_days, type: int, default: 365}
     - {name: calibration_ratio, type: float, default: 0.5}
     - {name: configuration_name, type: string, default: ngiab_cfe_calibrated}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -372,7 +372,7 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: calibrate
-      tool: {id: ngiab-calibrate, version: 0.2.0}
+      tool: {id: hydrowf/ngiab-calibrate, version: 0.2.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
         gage: {input: gage}                             # the wrapper strips "gage-"
@@ -380,11 +380,11 @@
         warmup_days: {input: warmup_days}
         calibration_ratio: {input: calibration_ratio}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: calibrate, output: ngen_run}
     - name: to-cng
-      tool: {id: ngiab-to-cng, version: 0.1.0}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.1.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
@@ -394,20 +394,20 @@
 
 # 0.2.0: the same steps; to-cng is ngiab-to-cng 0.3.0, so the cng output can be rerun (ngiab-rerun)
 - kind: pipeline
-  id: ngiab-simulation
+  id: hydrowf/ngiab-simulation
   version: 0.2.0
   title: Preprocess, run NextGen, convert to cloud-native files
   inputs:
     - {name: feature, type: string}
     - {name: start_date, type: string}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        description: "without it, the preprocessor builds the graph from the gpkg"}
     - {name: configuration_name, type: string, default: ngiab_cfe_default}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -415,11 +415,11 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
     - name: to-cng
-      tool: {id: ngiab-to-cng, version: 0.3.0}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.3.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
@@ -428,7 +428,7 @@
     cng: {step: to-cng, output: cng}
 
 - kind: pipeline
-  id: ngiab-calibration
+  id: hydrowf/ngiab-calibration
   version: 0.2.0
   title: Preprocess, calibrate, run NextGen with the calibrated parameters, convert to cloud-native files
   inputs:
@@ -438,15 +438,15 @@
        description: "gage-01031510: the subset outlet and the calibration gage"}
     - {name: start_date, type: string, description: "at least 2 years: warm-up, calibration, validation"}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true}
     - {name: iterations, type: int, default: 100}
     - {name: warmup_days, type: int, default: 365}
     - {name: calibration_ratio, type: float, default: 0.5}
     - {name: configuration_name, type: string, default: ngiab_cfe_calibrated}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -454,7 +454,7 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: calibrate
-      tool: {id: ngiab-calibrate, version: 0.2.0}
+      tool: {id: hydrowf/ngiab-calibrate, version: 0.2.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
         gage: {input: gage}                             # the wrapper strips "gage-"
@@ -462,11 +462,11 @@
         warmup_days: {input: warmup_days}
         calibration_ratio: {input: calibration_ratio}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: calibrate, output: ngen_run}
     - name: to-cng
-      tool: {id: ngiab-to-cng, version: 0.3.0}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.3.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
@@ -477,24 +477,24 @@
 # Rerun a run from its cloud-native output: rebuild the run folder (cng-to-ngen), run NextGen again and
 # convert. The cng input must come from ngiab-to-cng 0.3.0 or later; an older one is refused by cng-to-ngen.
 - kind: pipeline
-  id: ngiab-rerun
+  id: hydrowf/ngiab-rerun
   version: 0.1.0
   title: Rerun NextGen from a cloud-native output, convert to cloud-native files
   inputs:
-    - {name: cng, type: directory, data: ngen-cng,
+    - {name: cng, type: directory, data: hydrowf/ngen-cng,
        description: "the cng output of an earlier ngiab-simulation, ngiab-calibration or ngiab-rerun job (0.2.0+)"}
     - {name: configuration_name, type: string, default: ngiab_rerun}
   steps:
     - name: rebuild
-      tool: {id: cng-to-ngen, version: 0.1.0}
+      tool: {id: hydrowf/cng-to-ngen, version: 0.1.0}
       inputs:
         cng: {input: cng}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: rebuild, output: ngen_run}
     - name: to-cng
-      tool: {id: ngiab-to-cng, version: 0.3.0}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.3.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
@@ -507,21 +507,21 @@
 # What an evaluation reads; any model's tool can write it (ngiab-to-cng --format teehr-timeseries for NextGen):
 # manifest.json, timeseries/secondary.parquet (TEEHR's schema and names), crosswalk.parquet (to usgs-<site>)
 - kind: datatype
-  id: teehr-timeseries
+  id: hydrowf/teehr-timeseries
   version: 1.0.0
   title: Simulated time series for evaluation, with a crosswalk to USGS gages (TEEHR schema)
   storage: {driver: stac, format: other}
 
 # teehr-evaluate's output: metrics.parquet, locations.parquet (the gages, GeoParquet) and manifest.json
 - kind: datatype
-  id: teehr-metrics
+  id: hydrowf/teehr-metrics
   version: 1.0.0
   title: TEEHR metrics per gage and configuration, and the gages evaluated
   storage: {driver: stac, format: other}
 
 # 0.4.0: --format writes ngen-cng (as 0.3.0) or teehr-timeseries (hydrowf-tools nextgen/ngiab-to-cng)
 - kind: tool
-  id: ngiab-to-cng
+  id: hydrowf/ngiab-to-cng
   version: 0.4.0
   title: NGIAB run to cloud-native files, or to TEEHR time series for evaluation
   image: ghcr.io/aquaveo/ngiab-to-cng@sha256:953ea53082e82c73431b1e33e52497fde8a2bbb6d16edaa7ab67932c10122b8f   # 0.4.0
@@ -537,18 +537,18 @@
     - --format
     - "{cng_format}"
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
     - {name: configuration_name, type: string, default: ngiab, pattern: '[A-Za-z0-9][A-Za-z0-9_-]*',
        description: TEEHR configuration name}
   outputs:
-    - {name: cng, type: directory, formats: [ngen-cng, teehr-timeseries], path: ngen-run_cng}
+    - {name: cng, type: directory, formats: [hydrowf/ngen-cng, hydrowf/teehr-timeseries], path: ngen-run_cng}
   cpu: 1
   ram_mb: 2048
 
 # From hydrowf-tools evaluation/teehr-evaluate. `command` is the image's whole ENTRYPOINT: entrypoint.sh gives
 # a uid the image doesn't name a user name, which Spark's Hadoop needs. Needs the internet (USGS, NOAA).
 - kind: tool
-  id: teehr-evaluate
+  id: hydrowf/teehr-evaluate
   version: 0.1.0
   title: Evaluate simulated time series against USGS observations (TEEHR)
   image: ghcr.io/aquaveo/teehr-evaluate@sha256:f220a40eda744089893a4eb35f7b6e5cea8747d8f175f3dd52d7c2fb9dad5915   # 0.1.0
@@ -564,14 +564,14 @@
     - --baseline
     - "{baseline}"
   inputs:
-    - {name: timeseries, type: dataset, data: teehr-timeseries}          # read in place with the step's keys
+    - {name: timeseries, type: dataset, data: hydrowf/teehr-timeseries}          # read in place with the step's keys
     - {name: metrics, type: string, default: "kge,nse,relative_bias,rmsdr",
        pattern: '(kge|kge_mod1|kge_mod2|nse|nnse|relative_bias|rmsdr|rmse|mae|pearson|r2|annual_peak_relative_bias)(,(kge|kge_mod1|kge_mod2|nse|nnse|relative_bias|rmsdr|rmse|mae|pearson|r2|annual_peak_relative_bias))*',
        description: "distinct names, comma-separated, from kge, kge_mod1, kge_mod2, nse, nnse, relative_bias, rmsdr, rmse, mae, pearson, r2, annual_peak_relative_bias"}
     - {name: baseline, type: enum, symbols: [none, nwm30_retrospective], default: none,
        description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
   outputs:
-    - {name: evaluation, type: directory, data: teehr-metrics, path: evaluation}
+    - {name: evaluation, type: directory, data: hydrowf/teehr-metrics, path: evaluation}
   env:                                    # on the workdir, render's emptyDir: not the container's own layer
     HOME: "{workdir}"                     # entrypoint.sh's passwd file, Spark's and Java's home
     TMPDIR: "{workdir}"                   # the TEEHR evaluation's temporary folder
@@ -582,15 +582,15 @@
   ram_mb: 6144
 
 - kind: pipeline
-  id: ngiab-evaluation
+  id: hydrowf/ngiab-evaluation
   version: 0.1.0
   title: Preprocess, run NextGen, evaluate it against USGS observations (TEEHR)
   inputs:
     - {name: feature, type: string}
     - {name: start_date, type: string}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        description: "without it, the preprocessor builds the graph from the gpkg"}
     - {name: configuration_name, type: string, default: ngiab_cfe_default,
        description: "the simulation's name in the metrics; not usgs_observations or nwm30_retrospective (TEEHR's own)"}
@@ -600,7 +600,7 @@
        description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -608,17 +608,17 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
     - name: to-teehr
-      tool: {id: ngiab-to-cng, version: 0.4.0}
-      formats: {cng: teehr-timeseries}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.4.0}
+      formats: {cng: hydrowf/teehr-timeseries}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
     - name: evaluate                      # reads to-teehr's output in place (hydrowf-core design D.7)
-      tool: {id: teehr-evaluate, version: 0.1.0}
+      tool: {id: hydrowf/teehr-evaluate, version: 0.1.0}
       inputs:
         timeseries: {step: to-teehr, output: cng}
         metrics: {input: metrics}
@@ -629,11 +629,11 @@
     evaluation: {step: evaluate, output: evaluation}
 
 - kind: pipeline
-  id: teehr-evaluation
+  id: hydrowf/teehr-evaluation
   version: 0.1.0
   title: Evaluate an earlier job's simulated time series against USGS observations (TEEHR)
   inputs:
-    - {name: timeseries, type: dataset, data: teehr-timeseries,
+    - {name: timeseries, type: dataset, data: hydrowf/teehr-timeseries,
        description: "the timeseries output of an earlier ngiab-evaluation job of yours (or any teehr-timeseries)"}
     - {name: metrics, type: string, default: "kge,nse,relative_bias,rmsdr",
        description: "distinct names, comma-separated, from kge, kge_mod1, kge_mod2, nse, nnse, relative_bias, rmsdr, rmse, mae, pearson, r2, annual_peak_relative_bias"}
@@ -641,7 +641,7 @@
        description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
   steps:
     - name: evaluate
-      tool: {id: teehr-evaluate, version: 0.1.0}
+      tool: {id: hydrowf/teehr-evaluate, version: 0.1.0}
       inputs:
         timeseries: {input: timeseries}
         metrics: {input: metrics}
@@ -653,7 +653,7 @@
 
 # 0.4.1: refuses a --configuration-name TEEHR uses for its own data, in either format, before converting
 - kind: tool
-  id: ngiab-to-cng
+  id: hydrowf/ngiab-to-cng
   version: 0.4.1
   title: NGIAB run to cloud-native files, or to TEEHR time series for evaluation
   image: ghcr.io/aquaveo/ngiab-to-cng@sha256:71fb90d98d8b86181804288701396afee6726b6241ff637559e662d8d5c3d4ae   # 0.4.1
@@ -669,17 +669,17 @@
     - --format
     - "{cng_format}"
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
     - {name: configuration_name, type: string, default: ngiab, pattern: '[A-Za-z0-9][A-Za-z0-9_-]*',
        description: "TEEHR configuration name; usgs_observations and nwm30_retrospective (TEEHR's own) are refused"}
   outputs:
-    - {name: cng, type: directory, formats: [ngen-cng, teehr-timeseries], path: ngen-run_cng}
+    - {name: cng, type: directory, formats: [hydrowf/ngen-cng, hydrowf/teehr-timeseries], path: ngen-run_cng}
   cpu: 1
   ram_mb: 2048
 
 # 0.1.1: a repeated metric is dropped (the first kept), not refused: the pattern can't exclude repeats
 - kind: tool
-  id: teehr-evaluate
+  id: hydrowf/teehr-evaluate
   version: 0.1.1
   title: Evaluate simulated time series against USGS observations (TEEHR)
   image: ghcr.io/aquaveo/teehr-evaluate@sha256:3e0a61cfcdf8a9d7338759e2044202b2652465c077ac9da735d4376e1796e443   # 0.1.1
@@ -695,14 +695,14 @@
     - --baseline
     - "{baseline}"
   inputs:
-    - {name: timeseries, type: dataset, data: teehr-timeseries}          # read in place with the step's keys
+    - {name: timeseries, type: dataset, data: hydrowf/teehr-timeseries}          # read in place with the step's keys
     - {name: metrics, type: string, default: "kge,nse,relative_bias,rmsdr",
        pattern: '(kge|kge_mod1|kge_mod2|nse|nnse|relative_bias|rmsdr|rmse|mae|pearson|r2|annual_peak_relative_bias)(,(kge|kge_mod1|kge_mod2|nse|nnse|relative_bias|rmsdr|rmse|mae|pearson|r2|annual_peak_relative_bias))*',
        description: "comma-separated, from kge, kge_mod1, kge_mod2, nse, nnse, relative_bias, rmsdr, rmse, mae, pearson, r2, annual_peak_relative_bias; a repeated name is dropped"}
     - {name: baseline, type: enum, symbols: [none, nwm30_retrospective], default: none,
        description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
   outputs:
-    - {name: evaluation, type: directory, data: teehr-metrics, path: evaluation}
+    - {name: evaluation, type: directory, data: hydrowf/teehr-metrics, path: evaluation}
   env:                                    # as 0.1.0: on the workdir, render's emptyDir
     HOME: "{workdir}"
     TMPDIR: "{workdir}"
@@ -714,15 +714,15 @@
 # naming the simulation as TEEHR's own data (usgs_observations, nwm30_retrospective) is refused when it
 # is submitted, not after NextGen has run (patterns run on Rust's regex: no lookarounds to exclude names)
 - kind: pipeline
-  id: ngiab-evaluation
+  id: hydrowf/ngiab-evaluation
   version: 0.2.0
   title: Preprocess, run NextGen, evaluate it against USGS observations (TEEHR)
   inputs:
     - {name: feature, type: string}
     - {name: start_date, type: string}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        description: "without it, the preprocessor builds the graph from the gpkg"}
     - {name: configuration_name, type: string, default: ngiab_cfe_default, pattern: 'ngiab[A-Za-z0-9_-]*',
        description: "the simulation's name in the metrics, starting with ngiab (so it can't be usgs_observations or nwm30_retrospective, TEEHR's own)"}
@@ -732,7 +732,7 @@
        description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -740,17 +740,17 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
     - name: to-teehr
-      tool: {id: ngiab-to-cng, version: 0.4.1}
-      formats: {cng: teehr-timeseries}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.4.1}
+      formats: {cng: hydrowf/teehr-timeseries}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
     - name: evaluate                      # reads to-teehr's output in place (hydrowf-core design D.7)
-      tool: {id: teehr-evaluate, version: 0.1.1}
+      tool: {id: hydrowf/teehr-evaluate, version: 0.1.1}
       inputs:
         timeseries: {step: to-teehr, output: cng}
         metrics: {input: metrics}
@@ -762,11 +762,11 @@
 
 # 0.2.0: teehr-evaluate 0.1.1
 - kind: pipeline
-  id: teehr-evaluation
+  id: hydrowf/teehr-evaluation
   version: 0.2.0
   title: Evaluate an earlier job's simulated time series against USGS observations (TEEHR)
   inputs:
-    - {name: timeseries, type: dataset, data: teehr-timeseries,
+    - {name: timeseries, type: dataset, data: hydrowf/teehr-timeseries,
        description: "the timeseries output of an earlier ngiab-evaluation job of yours (or any teehr-timeseries)"}
     - {name: metrics, type: string, default: "kge,nse,relative_bias,rmsdr",
        description: "comma-separated, from kge, kge_mod1, kge_mod2, nse, nnse, relative_bias, rmsdr, rmse, mae, pearson, r2, annual_peak_relative_bias; a repeated name is dropped"}
@@ -774,7 +774,7 @@
        description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
   steps:
     - name: evaluate
-      tool: {id: teehr-evaluate, version: 0.1.1}
+      tool: {id: hydrowf/teehr-evaluate, version: 0.1.1}
       inputs:
         timeseries: {input: timeseries}
         metrics: {input: metrics}
