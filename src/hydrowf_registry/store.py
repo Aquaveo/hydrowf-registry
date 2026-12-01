@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import NamedTuple
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Connection, Engine, insert, or_, select, tuple_, update
@@ -44,12 +45,38 @@ from hydrowf_registry.db import lego_ids, legos, now
 
 LOGGER = logging.getLogger(__name__)
 LEGO = TypeAdapter(Lego)
+TOOL_AUTHORS = "tool-authors"             # the Keycloak group that deploys tools and platform data
 
 
 @dataclass(frozen=True)
 class Publisher:
     sub: str                              # the Keycloak user id
     groups: frozenset[str] = frozenset()
+
+
+def publish_problem(lego: Lego, caller: Publisher) -> str | None:
+    """Why `caller` may not publish `lego` at all, or None (design user-data.md 6.1). Tools deploy code for
+    everyone: tool-authors. A data lego's `location` is a read capability (Argo stages hosted data with the
+    cluster's credentials), so the rule for data follows where its bytes are: a URL, anyone (someone else
+    hosts it); users/<sub>/, only that user (tool-authors too); platform/ or Iceberg tables, tool-authors.
+    A datatype stores nothing and a pipeline only wires existing legos: anyone. Whose id it is comes after,
+    in the store."""
+    author = TOOL_AUTHORS in caller.groups
+    if isinstance(lego, ToolLego):
+        return None if author else f"publishing a tool needs the {TOOL_AUTHORS} group"
+    if not isinstance(lego, DataLego) or lego.url is not None:
+        return None                       # a datatype, a pipeline, someone else's public URL
+    if lego.tables is not None:
+        return None if author else f"publishing Iceberg tables needs the {TOOL_AUTHORS} group"
+    if lego.location.startswith("users/"):
+        owner = lego.location.split("/")[1]      # hosted_key: users/<sub>/{data,runs}/… has a <sub>
+        return None if owner == caller.sub else "a location under users/<sub>/ is that user's alone"
+    return None if author else f"publishing platform data needs the {TOOL_AUTHORS} group"
+
+
+class Stored(NamedTuple):
+    body: dict                            # the lego as published
+    withdrawn_at: datetime | None         # when its owner withdrew it (data only)
 
 
 class Duplicate(Exception):
@@ -120,19 +147,27 @@ class Store:
             rows = conn.execute(query).all()
         return [row.body for row in sorted(rows, key=lambda row: (row.id, version_key(row.version)))]
 
-    def get(self, id: str, version: str, caller: str | None) -> tuple[dict, datetime | None] | None:
-        """(the stored lego, when it was withdrawn or None), if `caller` may see it; withdrawn ones too."""
+    def get(self, id: str, version: str, caller: str | None) -> Stored | None:
+        """The stored lego and when it was withdrawn (None if it wasn't), if `caller` may see it."""
         query = select(legos.c.body, legos.c.withdrawn_at).where(
             legos.c.id == id, legos.c.version == version, self._visible_to(caller))
         with self.engine.connect() as conn:
             row = conn.execute(query).first()
-        return (row.body, row.withdrawn_at) if row else None
+        if row is None:
+            return None
+        withdrawn = row.withdrawn_at        # SQLite gives back no zone; it was stored as UTC
+        if withdrawn is not None and withdrawn.tzinfo is None:
+            withdrawn = withdrawn.replace(tzinfo=timezone.utc)
+        return Stored(row.body, withdrawn)
 
     def withdraw(self, id: str, version: str, by: Publisher) -> None:
-        """Withdraw a data version: its id's owners only (NotAllowed for anyone else who can see it,
-        NotFound for a lego they can't see), data only (Invalid). Withdrawing it again changes nothing."""
+        """Withdraw a data version: its id's owners only, and only one who may publish where its bytes are
+        (publish_problem: a group member can't withdraw a version stored under another user's users/<sub>/,
+        whose bytes hydrowf-ogc then deletes). NotFound for a lego they can't see, NotAllowed for anyone else
+        who can, Invalid for a lego that isn't data. Withdrawing it again changes nothing. A pipeline
+        published while this commits may still name the version; running it is refused (hydrowf-ogc)."""
         with self.engine.begin() as conn:
-            row = conn.execute(select(legos.c.kind, lego_ids.c.owner, lego_ids.c.owner_group)
+            row = conn.execute(select(legos.c.kind, legos.c.body, lego_ids.c.owner, lego_ids.c.owner_group)
                                .join(lego_ids, lego_ids.c.id == legos.c.id)
                                .where(legos.c.id == id, legos.c.version == version,
                                       self._visible_to(by.sub))).first()
@@ -142,6 +177,12 @@ class Store:
                 raise NotAllowed(f"{id} belongs to someone else; only its owners withdraw its versions")
             if row.kind != "data":
                 raise Invalid([f"{id} is a {row.kind} lego; only data versions are withdrawn"])
+            try:
+                problem = publish_problem(LEGO.validate_python(row.body), by)
+            except ValidationError:                 # stored by an older core: its owner alone
+                problem = None if row.owner == by.sub else "this version was published by someone else"
+            if problem:
+                raise NotAllowed(f"you may not withdraw {id}@{version}: {problem}")
             conn.execute(update(legos).where(legos.c.id == id, legos.c.version == version,
                                              legos.c.withdrawn_at.is_(None)).values(withdrawn_at=now()))
 

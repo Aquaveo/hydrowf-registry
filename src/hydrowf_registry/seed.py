@@ -25,7 +25,7 @@ from hydrowf_core.models import LEGOS, DataLego, DatatypeLego, Lego, ToolLego
 from hydrowf_core.models.lego import Visibility
 
 from hydrowf_registry.db import engine_from_env
-from hydrowf_registry.store import LEGO, Duplicate, NotAllowed, Publisher, Store
+from hydrowf_registry.store import LEGO, Duplicate, NotAllowed, Publisher, Store, Stored
 
 PLATFORM = Publisher("hydrowf", frozenset({"tool-authors"}))    # not a Keycloak user: the platform itself
 PLATFORM_GROUP = "tool-authors"
@@ -47,13 +47,13 @@ def order(lego: Lego) -> int:
     return 3                                   # a pipeline
 
 
-def same(stored: tuple[dict, object] | None, lego: Lego) -> bool:
+def same(stored: Stored | None, lego: Lego) -> bool:
     """Whether a stored lego is `lego`, as the current core reads both: a field a newer core added with a
     default doesn't make an unchanged lego look changed."""
     if stored is None:
         return False
     try:
-        return LEGO.validate_python(stored[0]) == lego
+        return LEGO.validate_python(stored.body) == lego
     except ValueError:                     # stored by a core whose models no longer read it
         return False
 

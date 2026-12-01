@@ -85,6 +85,7 @@ docker run --rm -p 8002:8000 -v registry-data:/data --env-file registry.env hydr
 |---|---|
 | `DATABASE_URL` | The database. Default `sqlite:///registry.db` (`sqlite:////data/registry.db` in the image); a cluster: `postgresql+psycopg://user:password@host/db` |
 | `HYDROWF_OIDC_ISSUER`, `HYDROWF_OIDC_AUDIENCE` | Bearer tokens, as for hydrowf-ogc. Without the issuer, reads work and every `POST` is 401 |
+| `HYDROWF_OGC_CLIENT_ID` | hydrowf-ogc's Keycloak client: the `azp` its service token must have to set `produced_by`. Without it, no request may |
 | `FORWARDED_ALLOW_IPS` | The ingress addresses whose `X-Forwarded-*` headers uvicorn trusts |
 
 The seed brings the database to the latest schema first (Alembic), then publishes a `legos.yaml` as the
@@ -98,7 +99,8 @@ tools and pipelines. Seeding again skips what is stored; a stored version whose 
   names, and a subgroup called `tool-authors` under any parent looks like the real group.
 - The audience mapper for `hydrowf-api`, as for hydrowf-ogc.
 - The realm role `produced-by-writer`, given to hydrowf-ogc's service account only (its client's "Service
-  account roles"); realm roles reach the token as `realm_access.roles`.
+  account roles"); realm roles reach the token as `realm_access.roles`. `HYDROWF_OGC_CLIENT_ID` names that
+  client: a service token must also have it as `azp`. Without it, no request may set `produced_by`.
 
 ## Schema changes
 

@@ -17,8 +17,9 @@ the same as hydrowf-ogc's. Reads need none, but a bad token is a 401 even on a r
 to anonymous. The lego's `owner` is always the token's `sub`.
 
 A data lego with `produced_by` (a job's output, kept) is published by hydrowf-ogc for the user: next to the
-user's token it sends its own in X-Hydrowf-Service-Token, a token for the same issuer and audience whose
-realm roles include `produced-by-writer` (its Keycloak service account's). `produced_by` names the job
+user's token it sends its own in X-Hydrowf-Service-Token, a token for the same issuer and audience, issued
+to hydrowf-ogc's client (`azp`: HYDROWF_OGC_CLIENT_ID), whose realm roles include `produced-by-writer` (its
+Keycloak service account's). Without HYDROWF_OGC_CLIENT_ID no request may set it. `produced_by` names the job
 step that wrote the bytes, and memoization will trust it, so a user's token alone can't set it.
 
 A request body is at most MAX_BODY bytes, counted as it streams in (BodyLimit), whatever its headers say.
@@ -26,6 +27,7 @@ Every 422 has FastAPI's shape: {"detail": [{"loc": [...], "msg": "...", "type": 
 """
 # No `from __future__ import annotations` here: FastAPI reads these annotations to wire dependencies,
 # and string annotations could not name the dependencies local to create_app.
+import os
 from typing import Annotated, Literal
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -34,14 +36,13 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
-from hydrowf_core.models import DataLego, Lego, ToolLego
+from hydrowf_core.models import DataLego, Lego
 from hydrowf_core.models.lego import LegoId, SemVer
 
 from hydrowf_registry.db import engine_from_env
-from hydrowf_registry.store import Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store
+from hydrowf_registry.store import Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store, publish_problem
 
 MAX_BODY = 1024 * 1024                    # bytes; a lego is a few KB
-TOOL_AUTHORS = "tool-authors"             # the Keycloak group that deploys tools and platform data
 PRODUCED_BY_WRITER = "produced-by-writer"   # the realm role of hydrowf-ogc's service account
 # A Keycloak group name, or a path of names as "Full group path" writes it without the leading "/"
 GROUP = r"^[A-Za-z0-9][A-Za-z0-9 ._-]*(/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$"
@@ -49,26 +50,6 @@ GROUP = r"^[A-Za-z0-9][A-Za-z0-9 ._-]*(/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$"
 # so a stricter hydrowf-core can't break reads); these only describe their shape in /docs.
 ONE_LEGO = {200: {"model": Lego, "description": "The lego, as published"}}
 LEGO_LIST = {200: {"model": list[Lego], "description": "Legos, as published"}}
-
-
-def publish_problem(lego: Lego, caller: Publisher) -> str | None:
-    """Why `caller` may not publish `lego` at all, or None (design user-data.md 6.1). Tools deploy code for
-    everyone: tool-authors. A data lego's `location` is a read capability (Argo stages hosted data with the
-    cluster's credentials), so the rule for data follows where its bytes are: a URL, anyone (someone else
-    hosts it); users/<sub>/, only that user (tool-authors too); platform/ or Iceberg tables, tool-authors.
-    A datatype stores nothing and a pipeline only wires existing legos: anyone. Whose id it is comes after,
-    in the store."""
-    author = TOOL_AUTHORS in caller.groups
-    if isinstance(lego, ToolLego):
-        return None if author else f"publishing a tool needs the {TOOL_AUTHORS} group"
-    if not isinstance(lego, DataLego) or lego.url is not None:
-        return None                       # a datatype, a pipeline, someone else's public URL
-    if lego.tables is not None:
-        return None if author else f"publishing Iceberg tables needs the {TOOL_AUTHORS} group"
-    owner_part = lego.location.split("/")[1]
-    if lego.location.startswith("users/"):
-        return None if owner_part == caller.sub else "a location under users/<sub>/ is that user's alone"
-    return None if author else f"publishing platform data needs the {TOOL_AUTHORS} group"
 
 
 def roles_from(claims: dict) -> frozenset[str]:
@@ -128,7 +109,9 @@ class BodyLimit:
         await self.app(scope, replay, send)
 
 
-def create_app(store: Store, bearer: BearerAuth | None) -> FastAPI:
+def create_app(store: Store, bearer: BearerAuth | None, service_client: str | None = None) -> FastAPI:
+    """`service_client`: hydrowf-ogc's Keycloak client id, the only `azp` a service token may have; None:
+    no request may set produced_by."""
     app = FastAPI(title="hydrowf-registry", description="Versioned tool, data and pipeline legos",
                   version="0.1.0")
 
@@ -152,7 +135,8 @@ def create_app(store: Store, bearer: BearerAuth | None) -> FastAPI:
         claims = bearer.claims(x_hydrowf_service_token) if bearer else None
         if claims is None:
             raise unauthorized("Invalid service token", token_sent=True)
-        return PRODUCED_BY_WRITER in roles_from(claims)
+        return (service_client is not None and claims.get("azp") == service_client
+                and PRODUCED_BY_WRITER in roles_from(claims))
 
     def signed_in(who: Annotated[Publisher | None, Depends(caller)]) -> Publisher:
         if who is None:
@@ -184,10 +168,9 @@ def create_app(store: Store, bearer: BearerAuth | None) -> FastAPI:
         found = store.get(id, version, sub_of(who))
         if found is None:
             raise HTTPException(404, f"no lego {id}@{version}")
-        lego, withdrawn_at = found
-        if withdrawn_at is not None:      # a header: the body stays the lego as published
-            response.headers["Withdrawn-At"] = withdrawn_at.isoformat()
-        return lego
+        if found.withdrawn_at is not None:      # a header: the body stays the lego as published
+            response.headers["Withdrawn-At"] = found.withdrawn_at.isoformat()
+        return found.body
 
     @app.delete("/legos/{id}/{version}", status_code=204)
     def withdraw_lego(id: LegoId, version: SemVer, who: Annotated[Publisher, Depends(signed_in)]) -> None:
@@ -227,5 +210,5 @@ def create_app(store: Store, bearer: BearerAuth | None) -> FastAPI:
 
 
 def app_from_env() -> FastAPI:
-    """uvicorn's factory: DATABASE_URL (hydrowf_registry.db) and the OIDC settings."""
-    return create_app(Store(engine_from_env()), bearer_from_env())
+    """uvicorn's factory: DATABASE_URL (hydrowf_registry.db), the OIDC settings, and HYDROWF_OGC_CLIENT_ID."""
+    return create_app(Store(engine_from_env()), bearer_from_env(), os.environ.get("HYDROWF_OGC_CLIENT_ID") or None)

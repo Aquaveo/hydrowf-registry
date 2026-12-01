@@ -1,5 +1,10 @@
 """Datatypes and data: lego_ids loses data_kind (an id's kind says it); legos gains withdrawn_at.
 
+The schema only: rows stored as the old data legos (kind data with data_kind and storage) are not
+rewritten. They no longer validate, and an id that is now a datatype (ngen-run) can't take new versions of
+another kind, so a database seeded with the old legos.yaml is created again and seeded, not upgraded
+(hydrowf-core docs/design/user-data.md 2.6). Nothing was stored that way beyond kind.
+
 Revision ID: 0002
 Revises: 0001
 """
