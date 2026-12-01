@@ -67,8 +67,8 @@ def seed(store: Store, legos: list[Lego]) -> tuple[list[str], list[str]]:
         try:
             store.add(public, PLATFORM)            # under hydrowf/: the platform's namespace
             added.append(key)
-        except NotAllowed:
-            raise ValueError(f"{lego.id} is taken by another owner; the platform can't publish it") from None
+        except NotAllowed as err:
+            raise ValueError(f"{lego.id}: the platform can't publish it: {err}") from None
         except Duplicate:
             if not same(store.get(lego.id, lego.version, PLATFORM.sub), public):
                 raise ValueError(f"{key} is stored with different content; bump its version") from None

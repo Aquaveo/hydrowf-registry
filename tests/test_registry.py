@@ -272,6 +272,38 @@ def test_a_username_that_cant_be_a_namespace_publishes_under_groups_only(client)
     assert response.status_code == 201
 
 
+def test_a_name_that_is_both_a_users_username_and_their_group_is_the_groups(client):
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/x"), CAROL, USU, username="usu-hydrology").status_code == 201
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/y"), BOB, USU).status_code == 201     # any member
+
+
+def test_a_token_without_a_username_is_told_so(client):
+    headers = bearer(ALICE)
+    token = jwt.decode(headers["Authorization"][7:], options={"verify_signature": False})
+    del token["preferred_username"]
+    headers = {"Authorization": f"Bearer {jwt.encode(token, KEY, algorithm='RS256', headers={'kid': 'test'})}"}
+    response = client.post("/legos", json=lego_like(EXTERNAL, "alice/forcing"), headers=headers)
+    assert response.status_code == 403 and "no preferred_username" in response.text
+
+
+def test_a_non_ascii_username_gives_no_namespace(client):
+    response = post(client, lego_like(EXTERNAL, "kelvin/x"), CAROL, username="\u212aelvin")   # KELVIN SIGN
+    assert response.status_code == 403
+
+
+def test_the_namespaces_migration_refuses_a_database_with_legos(store, engine):
+    from alembic import command
+    from alembic.config import Config
+    config = Config()
+    config.set_main_option("script_location", "hydrowf_registry:migrations")
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0002")
+    with pytest.raises(RuntimeError, match="can't be upgraded"), engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+
+
 def test_a_username_is_a_namespace_in_lower_case(client):
     assert post(client, lego_like(EXTERNAL, "alice/forcing"), username="Alice").status_code == 201
 

@@ -63,7 +63,7 @@ class Publisher:
     def own_namespace(self) -> str | None:
         """The namespace that is the user's own: their username, lower-cased, when it can be one (not an
         e-mail address, not reserved, not the platform's)."""
-        name = (self.username or "").lower()
+        name = self.username.lower() if self.username and self.username.isascii() else ""   # no Unicode folds
         ok = NAMESPACE_RULE.fullmatch(name) and name not in RESERVED_NAMESPACES and name != PLATFORM_NAMESPACE
         return name if ok else None
 
@@ -103,7 +103,7 @@ class Duplicate(Exception):
 
 
 class NotAllowed(Exception):
-    """The id belongs to someone else, or the owner group isn't the publisher's (403)."""
+    """The namespace belongs to someone else, or the lego is of a kind or place the caller may not publish (403)."""
 
 
 class NotFound(Exception):
@@ -259,7 +259,8 @@ class Store:
     def _namespace_problem(self, conn: Connection, namespace: str, by: Publisher, record: bool) -> str | None:
         """Why `by` may not publish under `namespace`, or None. A namespace nobody has used yet is `by`'s to
         take if it is the platform's and they are a tool-author, one of their top-level groups, or their own
-        username; with `record`, taking it is written down, and it is never reassigned."""
+        username (a group wins when it is both: one member can't take a group's namespace for themselves);
+        with `record`, taking it is written down, and it is never reassigned."""
         row = conn.execute(select(namespaces).where(namespaces.c.name == namespace)).mappings().first()
         if row is not None:
             if row["kind"] == "user":
@@ -275,8 +276,10 @@ class Store:
             kind, values = "user", {"sub": by.sub}
         else:
             own = by.own_namespace
-            return (f"{namespace}/ is neither your username nor one of your groups"
-                    + (f" (yours is {own}/)" if own else " (your username can't be a namespace)"))
+            why = (f" (yours is {own}/)" if own else
+                   " (your token carries no preferred_username: the profile scope)" if by.username is None else
+                   " (your username can't be a namespace)")
+            return f"{namespace}/ is neither your username nor one of your groups{why}"
         if record:
             conn.execute(insert(namespaces).values(name=namespace, kind=kind, **values))
         return None
@@ -311,7 +314,7 @@ class Store:
                     id=lego.id, version=lego.version, kind=lego.kind, owner=by.sub,
                     visibility=lego.visibility.value, body=lego.model_dump(mode="json")))
         except IntegrityError as err:      # a concurrent publish took this id or version first
-            raise Duplicate(f"{key} (or its id) was just taken; try again") from err
+            raise Duplicate(f"{key}, its id or its namespace was just taken; try again") from err
         except DataError as err:           # a value the database won't hold; its own words stay in the log
             LOGGER.warning("publishing %s: %s", key, err.orig)
             raise Invalid(["a value is too long for the registry's database"]) from err

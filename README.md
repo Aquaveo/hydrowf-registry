@@ -56,7 +56,8 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
   The first publish under a namespace records whose it is (the `namespaces` table), and it is never
   reassigned: a group can't take a user's name or the reverse, and a username given to someone else later
   doesn't bring the namespace (it is the first user's `sub`). A username that can't be a namespace (an
-  e-mail address) gives none: that user publishes under their groups. Teams are Keycloak groups: add a
+  e-mail address) gives none: that user publishes under their groups. A name that is both a user's username
+  and one of their groups is the group's. Teams are Keycloak groups: add a
   person to the group and they publish under its namespace.
 - **Public tools name their own namespace's datatypes or `hydrowf/`'s only**, so nobody else decides how a
   public tool's outputs are stored (render uses a datatype's newest version).

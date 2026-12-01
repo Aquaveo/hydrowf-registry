@@ -17,6 +17,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    if op.get_bind().execute(sa.text("SELECT count(*) FROM legos")).scalar():
+        raise RuntimeError("0003 namespaces: this database holds legos stored without namespaces; create it "
+                           "again and seed it (hydrowf-core docs/design/namespaces.md), it can't be upgraded")
     op.create_table(
         "namespaces",
         sa.Column("name", sa.String(39), primary_key=True),
