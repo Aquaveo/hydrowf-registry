@@ -9,7 +9,8 @@
                                           withdrawn one answers with a Withdrawn-At header, its body as stored
     POST   /legos[?owner_group=<group>]   publish one lego version (a bearer token; publish_problem and the
                                           id's owners decide, see hydrowf_registry.store)
-    DELETE /legos/{id}/{version}          withdraw a data version (the id's owners)
+    DELETE /legos/{id}/{version}          withdraw a data version (the id's owners, who may also publish
+                                          where its bytes are)
     GET    /healthz                       200 once the app is up
 
 Bearer tokens are Keycloak access tokens (hydrowf_core.auth: HYDROWF_OIDC_ISSUER, HYDROWF_OIDC_AUDIENCE),

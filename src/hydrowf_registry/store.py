@@ -2,9 +2,9 @@
 
     store = Store(engine)
     store.visible(caller_sub)                         # the legos (as stored JSON) a caller may see
-    store.get("ngiab-run", "2.1.0", caller_sub)       # (one, when it was withdrawn or None), or None
+    store.get("ngiab-run", "2.1.0", caller_sub)       # Stored(body, withdrawn_at), or None
     store.add(lego, Publisher(sub, groups), owner_group=None)   # the stored lego, or an error below
-    store.withdraw("my-run", "1.0.0", Publisher(sub, groups))   # a data version, by the id's owners
+    store.withdraw("my-run", "1.0.0", Publisher(sub, groups))   # a data version: its id's owners, who may publish there
 
 Visibility: a caller sees public legos and their own. `group` counts as `owner` until groups can share.
 Someone else's private lego reads as missing, the same as one that doesn't exist. Reads return the
@@ -23,7 +23,8 @@ a pipeline's tools, data and the datatypes they carry), looked up among those it
 public lego only among public legos, so a public lego never depends on a private one. Only the problems
 the new lego brings are Invalid.
 
-Withdrawn: the owners of a data lego's id may withdraw a version. It is left out of listings and of what
+Withdrawn: the owners of a data lego's id may withdraw a version, if they may also publish where its bytes
+are (publish_problem: never another user's users/<sub>/). It is left out of listings and of what
 new legos may reference; reading it by id and version still answers, with when it was withdrawn.
 """
 from __future__ import annotations
@@ -167,7 +168,8 @@ class Store:
         who can, Invalid for a lego that isn't data. Withdrawing it again changes nothing. A pipeline
         published while this commits may still name the version; running it is refused (hydrowf-ogc)."""
         with self.engine.begin() as conn:
-            row = conn.execute(select(legos.c.kind, legos.c.body, lego_ids.c.owner, lego_ids.c.owner_group)
+            row = conn.execute(select(legos.c.kind, legos.c.body, legos.c.owner.label("published_by"),
+                                      lego_ids.c.owner, lego_ids.c.owner_group)
                                .join(lego_ids, lego_ids.c.id == legos.c.id)
                                .where(legos.c.id == id, legos.c.version == version,
                                       self._visible_to(by.sub))).first()
@@ -180,7 +182,7 @@ class Store:
             try:
                 problem = publish_problem(LEGO.validate_python(row.body), by)
             except ValidationError:                 # stored by an older core: its owner alone
-                problem = None if row.owner == by.sub else "this version was published by someone else"
+                problem = None if row.published_by == by.sub else "this version was published by someone else"
             if problem:
                 raise NotAllowed(f"you may not withdraw {id}@{version}: {problem}")
             conn.execute(update(legos).where(legos.c.id == id, legos.c.version == version,
