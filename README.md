@@ -40,6 +40,11 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 - **`produced_by`** (a job's output, kept: the job step that wrote it) comes only from hydrowf-ogc: next to
   the user's token, the request carries hydrowf-ogc's own in `X-Hydrowf-Service-Token`, with the realm role
   `produced-by-writer`. A user's token alone gets 403. Memoization will trust it.
+- **Public data says when it is** (`catalog_problem`). Public data with a `location` or a `url` is a STAC Item
+  in hydrowf-ogc's catalog, found by time, so it needs `extent.start_datetime` and `extent.end_datetime` (the
+  period it covers; a static dataset gives its release as both): `422` otherwise. hydrowf-ogc fills `extent`
+  from the data's manifest when it publishes an upload or a kept output. Private data and Iceberg tables
+  aren't checked. Checked at publish only: seeding and stored versions are as they were.
 - **Withdrawing.** The owners of a data lego's id may withdraw a version (`DELETE`). It leaves listings
   and what new legos may reference; reading it by id and version still answers, with `Withdrawn-At`, its
   body as published, so past runs still read what it was. Tools, datatypes and pipelines aren't withdrawn.

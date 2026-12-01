@@ -93,6 +93,20 @@ def publish_problem(lego: Lego, caller: Publisher) -> str | None:
     return None if author else f"publishing platform data needs the {TOOL_AUTHORS} group"
 
 
+def catalog_problem(lego: Lego) -> str | None:
+    """Why public data can't be published as it is, or None: public data with bytes (a `location`) or a `url`
+    is a STAC Item, found by time, so it says when it is (extent.start_datetime and end_datetime: the period it
+    covers). Iceberg tables aren't Items. hydrowf-ogc fills `extent` from the data's manifest when it publishes
+    an upload or a kept output. Checked at publish only: stored versions are as they were published. It
+    depends on the body alone (nothing stored), so it may come before the namespace and duplicate checks."""
+    if not isinstance(lego, DataLego) or lego.visibility != Visibility.PUBLIC or lego.tables is not None:
+        return None
+    if lego.extent is None or lego.extent.start_datetime is None:
+        return ("public data says when it is, so the catalog can find it: extent.start_datetime and "
+                "extent.end_datetime, the period it covers (a static dataset: its release, as both)")
+    return None
+
+
 class Stored(NamedTuple):
     body: dict                            # the lego as published
     withdrawn_at: datetime | None         # when its owner withdrew it (data only)
