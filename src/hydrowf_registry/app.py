@@ -44,7 +44,8 @@ from hydrowf_core.models import DataLego, Lego
 from hydrowf_core.models.lego import NAME, NAMESPACE, SemVer
 
 from hydrowf_registry.db import engine_from_env
-from hydrowf_registry.store import Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store, publish_problem
+from hydrowf_registry.store import (Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store, catalog_problem,
+                                    publish_problem)
 
 MAX_BODY = 1024 * 1024                    # bytes; a lego is a few KB
 PRODUCED_BY_WRITER = "produced-by-writer"   # the realm role of hydrowf-ogc's service account
@@ -202,6 +203,8 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
             raise HTTPException(403, problem)
         if isinstance(lego, DataLego) and lego.produced_by is not None and not service:
             raise HTTPException(403, "produced_by is set by hydrowf-ogc when it publishes a job's output")
+        if problem := catalog_problem(lego):
+            raise unprocessable([problem])
         try:
             stored = await run_in_threadpool(store.add, lego, who)
         except Duplicate as err:

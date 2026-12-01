@@ -24,7 +24,7 @@ from hydrowf_core.models import LEGOS
 from hydrowf_registry import app as registry_app
 from hydrowf_registry.db import lego_ids, legos, metadata
 from hydrowf_registry.seed import PLATFORM, migrate, seed
-from hydrowf_registry.store import Store
+from hydrowf_registry.store import LEGO, Publisher, Store
 
 LEGOS_FILE = Path(__file__).parent / "fixtures" / "legos.yaml"      # hydrowf-ogc's registry/legos.yaml
 SHIPPED = LEGOS.validate_python(yaml.safe_load(LEGOS_FILE.read_text()))
@@ -470,12 +470,43 @@ def bearer_with_roles(roles, azp=OGC_CLIENT):
     return jwt.encode(body, KEY, algorithm="RS256", headers={"kid": "test"})
 
 
+PERIOD = {"start_datetime": "2020-01-01T00:00:00Z", "end_datetime": "2020-12-31T00:00:00Z"}
+ALICE_FILE = f"users/{ALICE}/data/alice/gpkg/1.0.0/s1/region.gpkg"
+
+
 def hosted(id, location, version="1.0.0", type_id="hydrowf/hydrofabric-gpkg", **extra):
     return {"kind": "data", "id": id, "version": version, "title": id, "location": location,
-            "type": {"id": type_id, "version": "1.0.0"}, **extra}
+            "type": {"id": type_id, "version": "1.0.0"}, "extent": PERIOD, **extra}
 
 
-ALICE_FILE = f"users/{ALICE}/data/alice/gpkg/1.0.0/s1/region.gpkg"
+# ---- public data says when it is (the catalog finds it by time)
+
+
+@pytest.mark.parametrize("lego, sub, groups, status", [
+    (lego_like(EXTERNAL, "alice/forcing", extent=None), ALICE, None, 422),                 # public URL
+    (lego_like(EXTERNAL, "alice/forcing", extent={"bbox": [-1, -1, 1, 1]}), ALICE, None, 422),   # place only
+    (hosted("alice/gpkg", ALICE_FILE, visibility="public", extent=None), ALICE, None, 422),  # public bytes
+    (hosted("alice/gpkg", ALICE_FILE, extent=None), ALICE, None, 201),                      # private: not listed
+    (lego_like(EXTERNAL, "alice/forcing", extent=None, visibility="owner"), ALICE, None, 201),
+    (lego_like(EXTERNAL, "alice/forcing", extent=None, visibility="group"), ALICE, None, 201),
+    (lego_like(EXTERNAL, "alice/forcing", extent=PERIOD), ALICE, None, 201),               # a period: fine
+    (lego_like(MANAGED, version="9.9.9"), ALICE, ["/tool-authors"], 201),                  # Iceberg: not an Item
+], ids=["public-url", "public-url-place-only", "public-hosted", "private-hosted", "private-url", "group-url",
+        "with-period", "iceberg"])
+def test_public_data_needs_a_period(client, lego, sub, groups, status):
+    response = post(client, {k: v for k, v in lego.items() if v is not None}, sub, groups)
+    assert response.status_code == status, response.text
+    if status == 422:                                       # the store's Invalid shape: one shape for clients
+        [problem] = response.json()["detail"]
+        assert problem["loc"] == ["body"] and problem["type"] == "registry"
+        assert "extent.start_datetime" in problem["msg"]
+
+
+def test_public_data_stored_without_a_period_can_still_be_withdrawn(client, store):
+    old = hosted("alice/gpkg", ALICE_FILE, visibility="public", extent=None)
+    lego = LEGO.validate_python({k: v for k, v in old.items() if v is not None})
+    store.add(lego, Publisher(ALICE, frozenset(), "alice"))      # stored before the rule: no POST check
+    assert client.delete("/legos/alice/gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204
 
 
 @pytest.mark.parametrize("lego, sub, groups, status", [

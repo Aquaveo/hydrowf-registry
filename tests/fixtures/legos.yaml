@@ -14,6 +14,7 @@
   visibility: public
   type: {id: hydrowf/nwm-retrospective-forcing, version: 1.0.0}
   url: s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/forcing/
+  extent: {bbox: [-125, 24, -66, 50], start_datetime: 1979-02-01T00:00:00Z, end_datetime: 2023-01-31T23:00:00Z}
 
 - kind: data
   id: hydrowf/hydrofabric-v2.2
