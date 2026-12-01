@@ -4,18 +4,21 @@
 
     GET    /legos?kind=tool|datatype|data|pipeline   the legos the caller may see (public ones and their
                                                      own), not withdrawn
-    GET    /legos/{id}                    that lego's versions the caller may see, oldest first, not withdrawn
-    GET    /legos/{id}/{version}          one lego; someone else's private lego is 404, like a missing one; a
+    GET    /legos?namespace=<ns>          ... only those under one namespace
+    GET    /legos/{ns}/{name}             that lego's versions the caller may see, oldest first, not withdrawn
+    GET    /legos/{ns}/{name}/{version}   one lego; someone else's private lego is 404, like a missing one; a
                                           withdrawn one answers with a Withdrawn-At header, its body as stored
-    POST   /legos[?owner_group=<group>]   publish one lego version (a bearer token; publish_problem and the
-                                          id's owners decide, see hydrowf_registry.store)
-    DELETE /legos/{id}/{version}          withdraw a data version (the id's owners, who may also publish
+    POST   /legos                         publish one lego version (a bearer token; publish_problem and the
+                                          namespace's owners decide, see hydrowf_registry.store)
+    DELETE /legos/{ns}/{name}/{version}   withdraw a data version (the namespace's owners, who may also publish
                                           where its bytes are)
     GET    /healthz                       200 once the app is up
 
 Bearer tokens are Keycloak access tokens (hydrowf_core.auth: HYDROWF_OIDC_ISSUER, HYDROWF_OIDC_AUDIENCE),
 the same as hydrowf-ogc's. Reads need none, but a bad token is a 401 even on a read: it never falls back
-to anonymous. The lego's `owner` is always the token's `sub`.
+to anonymous. The lego's `owner` is always the token's `sub`. A lego id is <namespace>/<name>: the token's
+`preferred_username` is the user's own namespace, their top-level groups are theirs too, and `hydrowf` is the
+platform's (tool-authors).
 
 A data lego with `produced_by` (a job's output, kept) is published by hydrowf-ogc for the user: next to the
 user's token it sends its own in X-Hydrowf-Service-Token, a token for the same issuer and audience, issued
@@ -31,22 +34,22 @@ Every 422 has FastAPI's shape: {"detail": [{"loc": [...], "msg": "...", "type": 
 import os
 from typing import Annotated, Literal
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
 from hydrowf_core.models import DataLego, Lego
-from hydrowf_core.models.lego import LegoId, SemVer
+from hydrowf_core.models.lego import NAME, NAMESPACE, SemVer
 
 from hydrowf_registry.db import engine_from_env
 from hydrowf_registry.store import Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store, publish_problem
 
 MAX_BODY = 1024 * 1024                    # bytes; a lego is a few KB
 PRODUCED_BY_WRITER = "produced-by-writer"   # the realm role of hydrowf-ogc's service account
-# A Keycloak group name, or a path of names as "Full group path" writes it without the leading "/"
-GROUP = r"^[A-Za-z0-9][A-Za-z0-9 ._-]*(/[A-Za-z0-9][A-Za-z0-9 ._-]*)*$"
+Namespace = Annotated[str, Path(pattern=rf"^{NAMESPACE}$")]
+Name = Annotated[str, Path(pattern=rf"^{NAME}$")]
 # Responses are the JSON stored at publish time, returned as is (never validated again on the way out,
 # so a stricter hydrowf-core can't break reads); these only describe their shape in /docs.
 ONE_LEGO = {200: {"model": Lego, "description": "The lego, as published"}}
@@ -126,7 +129,8 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
         sub = claims.get("sub") if claims else None
         if not isinstance(sub, str) or not sub:
             raise unauthorized("Invalid bearer token", token_sent=True)
-        return Publisher(sub, groups_from(claims))
+        username = claims.get("preferred_username")
+        return Publisher(sub, groups_from(claims), username if isinstance(username, str) else None)
 
     def from_service(x_hydrowf_service_token: Annotated[str | None, Header()] = None) -> bool:
         """Whether the request carries hydrowf-ogc's own token (X-Hydrowf-Service-Token): valid for our
@@ -153,19 +157,21 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
 
     @app.get("/legos", responses=LEGO_LIST)
     def list_legos(who: Annotated[Publisher | None, Depends(caller)],
-                   kind: Literal["tool", "datatype", "data", "pipeline"] | None = None) -> list[dict]:
-        return store.visible(sub_of(who), kind=kind)
+                   kind: Literal["tool", "datatype", "data", "pipeline"] | None = None,
+                   namespace: Annotated[str | None, Query(pattern=rf"^{NAMESPACE}$")] = None) -> list[dict]:
+        return store.visible(sub_of(who), kind=kind, namespace=namespace)
 
-    @app.get("/legos/{id}", responses=LEGO_LIST)
-    def lego_versions(id: LegoId, who: Annotated[Publisher | None, Depends(caller)]) -> list[dict]:
-        found = store.visible(sub_of(who), id=id)
+    @app.get("/legos/{ns}/{name}", responses=LEGO_LIST)
+    def lego_versions(ns: Namespace, name: Name, who: Annotated[Publisher | None, Depends(caller)]) -> list[dict]:
+        found = store.visible(sub_of(who), id=f"{ns}/{name}")
         if not found:
-            raise HTTPException(404, f"no lego {id}")
+            raise HTTPException(404, f"no lego {ns}/{name}")
         return found
 
-    @app.get("/legos/{id}/{version}", responses=ONE_LEGO)
-    def get_lego(id: LegoId, version: SemVer, who: Annotated[Publisher | None, Depends(caller)],
+    @app.get("/legos/{ns}/{name}/{version}", responses=ONE_LEGO)
+    def get_lego(ns: Namespace, name: Name, version: SemVer, who: Annotated[Publisher | None, Depends(caller)],
                  response: Response) -> dict:
+        id = f"{ns}/{name}"
         found = store.get(id, version, sub_of(who))
         if found is None:
             raise HTTPException(404, f"no lego {id}@{version}")
@@ -173,11 +179,12 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
             response.headers["Withdrawn-At"] = found.withdrawn_at.isoformat()
         return found.body
 
-    @app.delete("/legos/{id}/{version}", status_code=204)
-    def withdraw_lego(id: LegoId, version: SemVer, who: Annotated[Publisher, Depends(signed_in)]) -> None:
+    @app.delete("/legos/{ns}/{name}/{version}", status_code=204)
+    def withdraw_lego(ns: Namespace, name: Name, version: SemVer,
+                      who: Annotated[Publisher, Depends(signed_in)]) -> None:
         """Withdraw a data version: left out of listings and new references, its body kept for past runs."""
         try:
-            store.withdraw(id, version, who)
+            store.withdraw(f"{ns}/{name}", version, who)
         except NotFound as err:
             raise HTTPException(404, str(err)) from err
         except NotAllowed as err:
@@ -187,23 +194,24 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
 
     @app.post("/legos", status_code=201, responses={201: {"model": Lego, "description": "The lego, as stored"}})
     async def add_lego(lego: Annotated[Lego, Body()], who: Annotated[Publisher, Depends(signed_in)],
-                       service: Annotated[bool, Depends(from_service)], request: Request, response: Response,
-                       owner_group: Annotated[str | None, Query(max_length=255, pattern=GROUP)] = None) -> dict:
-        """Publish one lego version. On an id's first version, `owner_group` (a Keycloak group you are
-        in) makes the id the group's: its members publish the next versions."""
+                       service: Annotated[bool, Depends(from_service)], request: Request,
+                       response: Response) -> dict:
+        """Publish one lego version under a namespace that is yours: your username, a top-level group of
+        yours, or hydrowf (the platform's, for tool-authors)."""
         if problem := publish_problem(lego, who):
             raise HTTPException(403, problem)
         if isinstance(lego, DataLego) and lego.produced_by is not None and not service:
             raise HTTPException(403, "produced_by is set by hydrowf-ogc when it publishes a job's output")
         try:
-            stored = await run_in_threadpool(store.add, lego, who, owner_group)
+            stored = await run_in_threadpool(store.add, lego, who)
         except Duplicate as err:
             raise HTTPException(409, str(err)) from err
         except NotAllowed as err:
             raise HTTPException(403, str(err)) from err
         except Invalid as err:
             raise unprocessable(err.problems) from err
-        response.headers["Location"] = str(request.url_for("get_lego", id=stored.id, version=stored.version))
+        ns, _, name = stored.id.partition("/")
+        response.headers["Location"] = str(request.url_for("get_lego", ns=ns, name=name, version=stored.version))
         return stored.model_dump(mode="json")
 
     app.add_middleware(BodyLimit)

@@ -32,6 +32,7 @@ SHIPPED = LEGOS.validate_python(yaml.safe_load(LEGOS_FILE.read_text()))
 ISSUER = "https://keycloak.test/realms/hydrowf"
 AUDIENCE = "hydrowf-api"
 ALICE, BOB, CAROL = "a1cc0604-alice", "434e88e1-bob", "77aa0d1e-carol"
+USERNAMES = {ALICE: "alice", BOB: "bob", CAROL: "carol"}       # preferred_username: each one's namespace
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 SIGNING_KEY = jwt.PyJWK({**RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True), "alg": "RS256", "kid": "test"})
 OGC_CLIENT = "hydrowf-ogc"                     # hydrowf-ogc's Keycloak client: its service token's azp
@@ -44,9 +45,11 @@ class StubKeys:
         return SIGNING_KEY
 
 
-def bearer(sub=ALICE, groups=None):
+def bearer(sub=ALICE, groups=None, username=None):
+    """A user's token; their username (namespace) is USERNAMES[sub] unless `username` says otherwise."""
     now = int(time.time())
-    body = {"iss": ISSUER, "aud": AUDIENCE, "sub": sub, "iat": now, "exp": now + 300}
+    body = {"iss": ISSUER, "aud": AUDIENCE, "sub": sub, "iat": now, "exp": now + 300,
+            "preferred_username": username or USERNAMES.get(sub, sub)}
     if groups is not None:
         body["groups"] = groups
     return {"Authorization": f"Bearer {jwt.encode(body, KEY, algorithm='RS256', headers={'kid': 'test'})}"}
@@ -57,7 +60,7 @@ def engine(tmp_path):
     url = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{tmp_path / 'registry.db'}"
     engine = create_engine(url)
     with engine.begin() as conn:                  # a clean database (matters only on a shared Postgres)
-        for table in ("legos", "lego_ids", "alembic_version"):      # children first
+        for table in ("legos", "lego_ids", "namespaces", "alembic_version"):      # children first
             conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
     migrate(engine)
     yield engine
@@ -85,15 +88,15 @@ def lego_like(id, new_id=None, version="9.9.9", **changes):
     return {**shipped(id), "id": new_id or id, "version": version, **changes}
 
 
-EXTERNAL = "nwm-retrospective-3.0-forcing"     # data at a URL
-MANAGED = "hydrofabric-v2.2"                   # data in Iceberg tables (tool-authors)
-DATATYPE = "ngen-run"                          # a datatype (no bytes)
-TOOL = "ngiab-run"
-PIPELINE = "ngiab-simulation"
+EXTERNAL = "hydrowf/nwm-retrospective-3.0-forcing"     # data at a URL
+MANAGED = "hydrowf/hydrofabric-v2.2"                   # data in Iceberg tables (tool-authors)
+DATATYPE = "hydrowf/ngen-run"                          # a datatype (no bytes)
+TOOL = "hydrowf/ngiab-run"
+PIPELINE = "hydrowf/ngiab-simulation"
 
 
-def post(client, lego, sub=ALICE, groups=None, **params):
-    return client.post("/legos", json=lego, headers=bearer(sub, groups), params=params)
+def post(client, lego, sub=ALICE, groups=None, username=None):
+    return client.post("/legos", json=lego, headers=bearer(sub, groups, username))
 
 
 def with_tool(pipeline, tool_id, version):
@@ -110,7 +113,8 @@ def test_the_seed_publishes_every_shipped_lego_as_the_platforms(store, engine):
     assert len(store.visible(None)) == len(SHIPPED)
     assert {body["owner"] for body in store.visible(None)} == {PLATFORM.sub}
     with engine.connect() as conn:
-        assert set(conn.scalars(text("SELECT DISTINCT owner_group FROM lego_ids")).all()) == {"tool-authors"}
+        rows = conn.execute(text("SELECT name, kind, group_name FROM namespaces")).all()
+    assert [tuple(row) for row in rows] == [("hydrowf", "platform", "tool-authors")]
 
 
 def test_seeding_again_skips_what_is_there(store, engine):
@@ -141,7 +145,15 @@ def test_anyone_reads_the_public_legos(client):
     assert [x["version"] for x in client.get(f"/legos/{TOOL}").json()] == [lego["version"]]
 
 
-@pytest.mark.parametrize("path", ["/legos/nope", "/legos/nope/1.0.0"])
+def test_a_listing_can_be_one_namespaces(client):
+    assert post(client, lego_like(EXTERNAL, "alice/forcing")).status_code == 201
+    assert {x["id"] for x in client.get("/legos", params={"namespace": "alice"}, headers=bearer()).json()} == {
+        "alice/forcing"}
+    assert all(x["id"].startswith("hydrowf/") for x in client.get("/legos", params={"namespace": "hydrowf"}).json())
+    assert client.get("/legos", params={"namespace": "Not_A_Namespace"}).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/legos/nope/x", "/legos/nope/x/1.0.0"])
 def test_a_missing_lego_is_404(client, path):
     assert client.get(path).status_code == 404
 
@@ -154,26 +166,26 @@ def test_a_bad_token_is_refused_even_on_reads(client):
 
 def test_versions_sort_as_numbers(client):
     for version in ["1.9.0", "1.10.0", "1.2.0"]:
-        assert post(client, lego_like(EXTERNAL, "alice-forcing", version)).status_code == 201
-    versions = [x["version"] for x in client.get("/legos/alice-forcing", headers=bearer()).json()]
+        assert post(client, lego_like(EXTERNAL, "alice/forcing", version)).status_code == 201
+    versions = [x["version"] for x in client.get("/legos/alice/forcing", headers=bearer()).json()]
     assert versions == ["1.2.0", "1.9.0", "1.10.0"]
 
 
 def test_a_stored_lego_an_older_core_wrote_still_reads(client, engine):
     """Reads return what was stored, so a stricter core can't break them; a check that needs such a lego
     treats it as missing (422), not as a server error."""
-    old = {**shipped(TOOL), "id": "old-tool", "version": "1.0.0", "visibility": "public", "removed_field": 1}
+    old = {**shipped(TOOL), "id": "alice/old-tool", "version": "1.0.0", "visibility": "public", "removed_field": 1}
     with engine.begin() as conn:
-        conn.execute(insert(lego_ids).values(id="old-tool", kind="tool", owner=ALICE))
-        conn.execute(insert(legos).values(id="old-tool", version="1.0.0", kind="tool", owner=ALICE,
+        conn.execute(insert(lego_ids).values(id="alice/old-tool", kind="tool"))
+        conn.execute(insert(legos).values(id="alice/old-tool", version="1.0.0", kind="tool", owner=ALICE,
                                           visibility="public", body=old))
     assert client.get("/legos").status_code == 200
-    assert client.get("/legos/old-tool/1.0.0").json()["removed_field"] == 1
-    pipeline = with_tool(lego_like(PIPELINE, "uses-old-tool"), "old-tool", "1.0.0")
+    assert client.get("/legos/alice/old-tool/1.0.0").json()["removed_field"] == 1
+    pipeline = with_tool(lego_like(PIPELINE, "alice/uses-old-tool"), "alice/old-tool", "1.0.0")
     assert post(client, pipeline).status_code == 422
 
 
-# ---- publishing: which kinds a caller may publish (may_add)
+# ---- publishing: which kinds a caller may publish (publish_problem)
 
 
 @pytest.mark.parametrize("id, groups, status", [
@@ -185,74 +197,108 @@ def test_a_stored_lego_an_older_core_wrote_still_reads(client, engine):
     (MANAGED, AUTHOR, 201),
     (EXTERNAL, None, 201),
     (PIPELINE, None, 201),
-], ids=["tool", "tool-author", "tool-author-bare-name", "subgroup", "managed-data", "tool-author-managed",
+], ids=["tool", "tool-author", "tool-author-bare-name", "subgroup", "iceberg-data", "tool-author-iceberg",
         "external-data", "pipeline"])
 def test_who_may_publish_which_kind(client, id, groups, status):
-    response = post(client, lego_like(id, f"new-{id}"[:63]), groups=groups)
+    response = post(client, lego_like(id, f"alice/new-{id.split('/')[1]}"[:103]), groups=groups)
     assert response.status_code == status, response.text
 
 
 def test_publishing_needs_a_token(client):
-    response = client.post("/legos", json=lego_like(EXTERNAL, "anon-forcing"))
+    response = client.post("/legos", json=lego_like(EXTERNAL, "alice/anon-forcing"))
     assert response.status_code == 401 and response.headers["WWW-Authenticate"] == "Bearer"
 
 
 def test_the_owner_is_the_token_not_the_body(client, store):
-    response = post(client, lego_like(EXTERNAL, "alice-forcing", owner=BOB))
+    response = post(client, lego_like(EXTERNAL, "alice/forcing", owner=BOB))
     assert response.status_code == 201 and response.json()["owner"] == ALICE
-    assert response.headers["Location"].endswith("/legos/alice-forcing/9.9.9")
-    assert store.get("alice-forcing", "9.9.9", ALICE)[0]["owner"] == ALICE
+    assert response.headers["Location"].endswith("/legos/alice/forcing/9.9.9")
+    assert store.get("alice/forcing", "9.9.9", ALICE)[0]["owner"] == ALICE
 
 
 def test_a_version_is_immutable(client):
-    lego = lego_like(EXTERNAL, "alice-forcing", visibility="public")
+    lego = lego_like(EXTERNAL, "alice/forcing", visibility="public")
     assert post(client, lego).status_code == 201
     assert post(client, {**lego, "title": "changed"}).status_code == 409
-    assert post(client, lego, BOB).status_code == 403          # not his id: told nothing about its versions
-    assert client.get("/legos/alice-forcing/9.9.9").json()["title"] == lego["title"]
+    assert post(client, lego, BOB).status_code == 403          # not his namespace: told nothing about versions
+    assert client.get("/legos/alice/forcing/9.9.9").json()["title"] == lego["title"]
 
 
 def test_a_version_over_32_characters_is_422_and_reads_still_work(client):
-    response = post(client, lego_like(EXTERNAL, "alice-forcing", version="1.0." + "1" * 5000))
+    response = post(client, lego_like(EXTERNAL, "alice/forcing", version="1.0." + "1" * 5000))
     assert response.status_code == 422
     assert client.get("/legos").status_code == 200
 
 
-# ---- ids: owned by their first publisher, or a group; the kind is fixed
+# ---- namespaces: whose they are (design hydrowf-core namespaces.md)
 
 
-def test_only_an_ids_owner_publishes_its_next_versions(client):
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "1.0.0")).status_code == 201
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "1.1.0")).status_code == 201
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "2.0.0"), BOB).status_code == 403
+@pytest.mark.parametrize("id, sub, groups, status", [
+    ("alice/forcing", ALICE, None, 201),                   # her username
+    ("bob/forcing", ALICE, None, 403),                     # someone else's username
+    ("usu-hydrology/gages", ALICE, USU, 201),              # a group of hers
+    ("usu-hydrology/gages", ALICE, None, 403),             # not a group of hers
+    ("hydrowf/forcing", ALICE, None, 403),                 # the platform's
+    ("hydrowf/forcing", ALICE, AUTHOR, 201),               # the platform's, by a tool-author
+    ("other/forcing", ALICE, ["/other/sub"], 403),         # a subgroup gives no namespace
+], ids=["own", "anothers", "group", "not-member", "platform", "platform-by-author", "subgroup"])
+def test_who_may_publish_under_which_namespace(client, id, sub, groups, status):
+    response = post(client, lego_like(EXTERNAL, id), sub, groups)
+    assert response.status_code == status, response.text
+
+
+def test_any_member_of_a_group_publishes_under_its_namespace(client):
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/gages", "1.0.0"), ALICE, USU).status_code == 201
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/gages", "1.1.0"), BOB, USU).status_code == 201
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/gages", "1.2.0"), CAROL).status_code == 403
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/gages", "1.3.0"), ALICE).status_code == 403   # left
+
+
+def test_a_namespace_is_never_reassigned(client):
+    assert post(client, lego_like(EXTERNAL, "alice/forcing")).status_code == 201       # alice/ is Alice's
+    response = post(client, lego_like(EXTERNAL, "alice/other"), CAROL, username="alice")   # her old username
+    assert response.status_code == 403 and "another user's namespace" in response.text
+    response = post(client, lego_like(EXTERNAL, "alice/other"), BOB, ["/alice"])    # a group named alice
+    assert response.status_code == 403
+    assert post(client, lego_like(EXTERNAL, "usu-hydrology/x"), BOB, USU).status_code == 201
+    response = post(client, lego_like(EXTERNAL, "usu-hydrology/y"), CAROL, username="usu-hydrology")
+    assert response.status_code == 403                                            # a group's, not a user's
+
+
+def test_a_username_that_cant_be_a_namespace_publishes_under_groups_only(client):
+    response = post(client, lego_like(EXTERNAL, "carol/forcing"), CAROL, username="carol@example.org")
+    assert response.status_code == 403 and "your username can't be a namespace" in response.text
+    response = post(client, lego_like(EXTERNAL, "usu-hydrology/forcing"), CAROL, USU, username="carol@example.org")
+    assert response.status_code == 201
+
+
+def test_a_username_is_a_namespace_in_lower_case(client):
+    assert post(client, lego_like(EXTERNAL, "alice/forcing"), username="Alice").status_code == 201
+
+
+def test_a_failed_first_version_claims_nothing(client):
+    pipeline = lego_like(PIPELINE, "usu-hydrology/contested-sim")
+    pipeline["steps"] = [{**step, "tool": {"id": "hydrowf/no-such-tool", "version": "1.0.0"}}
+                         for step in pipeline["steps"]]
+    assert post(client, pipeline, ALICE, USU).status_code == 422
+    assert post(client, lego_like(PIPELINE, "usu-hydrology/contested-sim"), BOB, USU).status_code == 201
 
 
 def test_an_ids_kind_is_fixed(client):
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "1.0.0")).status_code == 201
-    pipeline = lego_like(PIPELINE, "alice-forcing", "2.0.0")
-    response = post(client, pipeline)
+    assert post(client, lego_like(EXTERNAL, "alice/forcing", "1.0.0")).status_code == 201
+    response = post(client, lego_like(PIPELINE, "alice/forcing", "2.0.0"))
     assert response.status_code == 422 and "can't change its kind" in response.json()["detail"][0]["msg"]
 
 
 def test_a_datatype_stays_a_datatype(client):
-    assert post(client, lego_like(DATATYPE, "alice-shape", "1.0.0")).status_code == 201
-    copy = lego_like(EXTERNAL, "alice-shape", "2.0.0")
-    response = post(client, copy)
+    assert post(client, lego_like(DATATYPE, "alice/shape", "1.0.0")).status_code == 201
+    response = post(client, lego_like(EXTERNAL, "alice/shape", "2.0.0"))
     assert response.status_code == 422 and "is a datatype lego" in response.json()["detail"][0]["msg"]
 
 
-def test_a_failed_first_version_claims_nothing(client):
-    pipeline = lego_like(PIPELINE, "contested-sim")
-    pipeline["steps"] = [{**step, "tool": {"id": "no-such-tool", "version": "1.0.0"}} for step in pipeline["steps"]]
-    assert post(client, pipeline, ALICE).status_code == 422
-    assert post(client, lego_like(PIPELINE, "contested-sim"), BOB).status_code == 201   # the id is still free
-
-
-def test_a_non_owner_learns_nothing_about_an_ids_versions(client):
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "1.0.0", visibility="owner")).status_code == 201
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "1.0.0"), BOB).status_code == 403   # not 409
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", "1.0.0"), BOB,
-                owner_group="x").status_code == 403                                              # not 422
+def test_a_non_owner_learns_nothing_about_a_namespaces_versions(client):
+    assert post(client, lego_like(EXTERNAL, "alice/forcing", "1.0.0", visibility="owner")).status_code == 201
+    assert post(client, lego_like(EXTERNAL, "alice/forcing", "1.0.0"), BOB).status_code == 403   # not 409
 
 
 def test_reseeding_survives_a_core_default_the_stored_rows_lack(store, engine):
@@ -266,41 +312,18 @@ def test_reseeding_survives_a_core_default_the_stored_rows_lack(store, engine):
     assert added == [] and f"{EXTERNAL}@1.0.0" in skipped
 
 
-def test_a_platform_id_takes_new_versions_from_tool_authors_only(client):
-    hijack = lego_like(EXTERNAL, MANAGED, visibility="public")   # someone's own URL under the platform's id
-    assert post(client, hijack, BOB).status_code == 403
-    assert post(client, lego_like(EXTERNAL, PIPELINE), BOB).status_code == 403   # an id isn't up for grabs
+def test_platform_ids_take_new_versions_from_tool_authors_only(client):
+    assert post(client, lego_like(EXTERNAL, MANAGED, visibility="public"), BOB).status_code == 403
     assert post(client, lego_like(MANAGED), BOB, AUTHOR).status_code == 201
-
-
-def test_a_group_owned_id_takes_new_versions_from_its_members(client):
-    first = lego_like(EXTERNAL, "usu-gages", "1.0.0")
-    assert post(client, first, ALICE, USU, owner_group="usu-hydrology").status_code == 201
-    assert post(client, lego_like(EXTERNAL, "usu-gages", "1.1.0"), BOB, USU).status_code == 201
-    assert post(client, lego_like(EXTERNAL, "usu-gages", "1.2.0"), CAROL).status_code == 403
-    assert post(client, lego_like(EXTERNAL, "usu-gages", "1.3.0"), ALICE).status_code == 403   # left the group
-
-
-def test_an_id_can_only_be_given_to_ones_own_group(client):
-    response = post(client, lego_like(EXTERNAL, "usu-gages"), ALICE, owner_group="usu-hydrology")
-    assert response.status_code == 403
-    assert post(client, lego_like(EXTERNAL, "usu-gages"), BOB).status_code == 201    # nothing was claimed
-
-
-def test_an_ids_owner_group_is_set_once(client):
-    first = post(client, lego_like(EXTERNAL, "usu-gages", "1.0.0"), ALICE, USU, owner_group="usu-hydrology")
-    assert first.status_code == 201
-    response = post(client, lego_like(EXTERNAL, "usu-gages", "1.1.0"), ALICE, USU + AUTHOR,
-                    owner_group="tool-authors")
-    assert response.status_code == 422
 
 
 # ---- checks: against the legos referenced, which a public lego must find among public ones
 
 
 def test_a_lego_that_does_not_fit_is_422_with_every_problem(client):
-    pipeline = lego_like(PIPELINE, "alice-sim")
-    pipeline["steps"] = [{**step, "tool": {"id": "no-such-tool", "version": "1.0.0"}} for step in pipeline["steps"]]
+    pipeline = lego_like(PIPELINE, "alice/sim")
+    pipeline["steps"] = [{**step, "tool": {"id": "hydrowf/no-such-tool", "version": "1.0.0"}}
+                         for step in pipeline["steps"]]
     response = post(client, pipeline)
     assert response.status_code == 422
     problems = response.json()["detail"]
@@ -309,33 +332,39 @@ def test_a_lego_that_does_not_fit_is_422_with_every_problem(client):
 
 
 def test_a_malformed_lego_is_422(client):
-    response = post(client, lego_like(TOOL, "alice-tool", image="not pinned"), groups=AUTHOR)
+    response = post(client, lego_like(TOOL, "alice/tool", image="not pinned"), groups=AUTHOR)
     assert response.status_code == 422 and {"loc", "msg", "type"} <= set(response.json()["detail"][0])
 
 
+@pytest.mark.parametrize("id", ["no-namespace", "users/x", "Alice/x", "alice/x-"])
+def test_an_id_core_refuses_is_422(client, id):
+    assert post(client, lego_like(EXTERNAL, id)).status_code == 422
+
+
 def test_a_private_lego_is_its_owners_alone(client):
-    assert post(client, lego_like(EXTERNAL, "alice-forcing", visibility="owner")).status_code == 201
-    path = "/legos/alice-forcing/9.9.9"
+    assert post(client, lego_like(EXTERNAL, "alice/forcing", visibility="owner")).status_code == 201
+    path = "/legos/alice/forcing/9.9.9"
     assert client.get(path, headers=bearer(ALICE)).status_code == 200
     assert client.get(path, headers=bearer(BOB)).status_code == 404
     assert client.get(path).status_code == 404
-    assert "alice-forcing" not in {x["id"] for x in client.get("/legos", headers=bearer(BOB)).json()}
+    assert "alice/forcing" not in {x["id"] for x in client.get("/legos", headers=bearer(BOB)).json()}
 
 
 def test_a_pipeline_uses_only_tools_its_publisher_can_see(client):
-    assert post(client, lego_like(TOOL, "alice-run", visibility="owner"), groups=AUTHOR).status_code == 201
-    pipeline = with_tool(lego_like(PIPELINE, "sim-on-alice-run", visibility="owner"), "alice-run", "9.9.9")
+    assert post(client, lego_like(TOOL, "alice/run", visibility="owner"), groups=AUTHOR).status_code == 201
+    pipeline = with_tool(lego_like(PIPELINE, "bob/sim-on-alice-run", visibility="owner"), "alice/run", "9.9.9")
     assert post(client, pipeline, BOB).status_code == 422          # Bob can't see Alice's private tool
-    assert post(client, pipeline, ALICE).status_code == 201        # Alice can, for her own private pipeline
+    mine = with_tool(lego_like(PIPELINE, "alice/sim-on-run", visibility="owner"), "alice/run", "9.9.9")
+    assert post(client, mine, ALICE).status_code == 201           # Alice can, for her own private pipeline
 
 
 def test_a_pipeline_cant_read_in_place_an_output_stored_as_one_tgz(client):
-    reader = lego_like(TOOL, "alice-reader", visibility="owner")
+    reader = lego_like(TOOL, "alice/reader", visibility="owner")
     reader["inputs"] = [{**{k: v for k, v in port.items() if k != "path"}, "type": "dataset"}
                         if port["name"] == "ngen_run" else port for port in reader["inputs"]]
     assert post(client, reader, groups=AUTHOR).status_code == 201
-    pipeline = lego_like("ngiab-rerun", "alice-reread", visibility="owner")
-    pipeline["steps"] = [{**s, "tool": {"id": "alice-reader", "version": "9.9.9"}} if s["name"] == "run" else s
+    pipeline = lego_like("hydrowf/ngiab-rerun", "alice/reread", visibility="owner")
+    pipeline["steps"] = [{**s, "tool": {"id": "alice/reader", "version": "9.9.9"}} if s["name"] == "run" else s
                          for s in pipeline["steps"]]
     response = post(client, pipeline)
     assert response.status_code == 422, response.text           # ngen-run keeps a run as one .tgz (archive: tgz)
@@ -343,9 +372,22 @@ def test_a_pipeline_cant_read_in_place_an_output_stored_as_one_tgz(client):
 
 
 def test_a_public_lego_never_depends_on_a_private_one(client):
-    assert post(client, lego_like(TOOL, "alice-run", visibility="owner"), groups=AUTHOR).status_code == 201
-    pipeline = with_tool(lego_like(PIPELINE, "public-sim", visibility="public"), "alice-run", "9.9.9")
+    assert post(client, lego_like(TOOL, "alice/run", visibility="owner"), groups=AUTHOR).status_code == 201
+    pipeline = with_tool(lego_like(PIPELINE, "alice/public-sim", visibility="public"), "alice/run", "9.9.9")
     assert post(client, pipeline, ALICE).status_code == 422        # even its owner: others couldn't run it
+
+
+def test_a_public_tool_names_datatypes_of_its_namespace_or_the_platforms_only(client):
+    """Squatting (design namespaces.md 4): nobody else decides how a public tool's outputs are stored."""
+    assert post(client, lego_like(DATATYPE, "bob/shape", visibility="public"), BOB).status_code == 201
+    tool = lego_like(TOOL, "alice/run", visibility="public")
+    tool["outputs"] = [{**port, "data": "bob/shape"} for port in tool["outputs"]]
+    response = post(client, tool, groups=AUTHOR)
+    assert response.status_code == 422 and "bob/shape" in response.text
+    assert post(client, {**tool, "visibility": "owner"}, groups=AUTHOR).status_code == 201    # a private tool may
+    assert post(client, lego_like(DATATYPE, "alice/shape", visibility="public")).status_code == 201
+    tool["outputs"] = [{**port, "data": "alice/shape"} for port in tool["outputs"]]
+    assert post(client, {**tool, "version": "9.9.10"}, groups=AUTHOR).status_code == 201       # its own namespace
 
 
 # ---- request bodies: at most MAX_BODY bytes, counted
@@ -359,33 +401,28 @@ def test_a_body_over_max_body_is_413(client):
 
 
 def test_a_chunked_lego_is_read(client):
-    body = json.dumps(lego_like(EXTERNAL, "chunked-forcing")).encode()
+    body = json.dumps(lego_like(EXTERNAL, "alice/chunked-forcing")).encode()
     response = client.post("/legos", content=iter([body[:20], body[20:]]),
                            headers={**bearer(), "Content-Type": "application/json"})
     assert response.status_code == 201, response.text
 
 
-# ---- pydantic at the door: path parameters and owner_group are core's types; /docs shows the lego schema
+# ---- pydantic at the door: path parameters are core's patterns; /docs shows the lego schema
 
 
-@pytest.mark.parametrize("path", ["/legos/BAD_ID", "/legos/ngiab-run/not-a-version", "/legos/" + "a" * 64])
-def test_a_malformed_id_or_version_is_422_before_the_database(client, path):
+@pytest.mark.parametrize("path", ["/legos/BAD_NS/x", "/legos/hydrowf/ngiab-run/not-a-version",
+                                  "/legos/" + "a" * 40 + "/x", "/legos/hydrowf/x-"])
+def test_a_malformed_namespace_name_or_version_is_422_before_the_database(client, path):
     assert client.get(path).status_code == 422
 
 
-@pytest.mark.parametrize("group", ["", "/leading-slash", "bad!chars", "a//b"])
-def test_owner_group_must_be_a_group_name(client, group):
-    assert post(client, lego_like(EXTERNAL, "alice-forcing"), owner_group=group).status_code == 422
-
-
 def test_the_docs_describe_the_lego_schema(client):
-    get = client.get("/openapi.json").json()["paths"]["/legos/{id}/{version}"]["get"]
+    get = client.get("/openapi.json").json()["paths"]["/legos/{ns}/{name}/{version}"]["get"]
     assert "discriminator" in json.dumps(get["responses"]["200"])
-    assert get["parameters"][0]["schema"]["maxLength"] == 63
 
 
 def test_external_data_must_point_at_a_public_host(client):
-    metadata = lego_like(EXTERNAL, "metadata-forcing")
+    metadata = lego_like(EXTERNAL, "alice/metadata-forcing")
     metadata["url"] = "https://169.254.169.254/latest/meta-data/"
     assert post(client, metadata).status_code == 422          # hydrowf-core's public_host, at the door
 
@@ -401,21 +438,21 @@ def bearer_with_roles(roles, azp=OGC_CLIENT):
     return jwt.encode(body, KEY, algorithm="RS256", headers={"kid": "test"})
 
 
-def hosted(id, location, version="1.0.0", type_id="hydrofabric-gpkg", **extra):
+def hosted(id, location, version="1.0.0", type_id="hydrowf/hydrofabric-gpkg", **extra):
     return {"kind": "data", "id": id, "version": version, "title": id, "location": location,
             "type": {"id": type_id, "version": "1.0.0"}, **extra}
 
 
-ALICE_FILE = f"users/{ALICE}/data/alice-gpkg/1.0.0/s1/region.gpkg"
+ALICE_FILE = f"users/{ALICE}/data/alice/gpkg/1.0.0/s1/region.gpkg"
 
 
 @pytest.mark.parametrize("lego, sub, groups, status", [
-    (hosted("alice-gpkg", ALICE_FILE), ALICE, None, 201),
-    (hosted("alice-gpkg", ALICE_FILE), BOB, None, 403),                       # not his prefix
-    (hosted("alice-gpkg", ALICE_FILE), BOB, AUTHOR, 403),                     # tool-authors too
-    (hosted("gpkg-x", "platform/gpkg-x/1.0.0/s1/a.gpkg"), ALICE, None, 403),
-    (hosted("gpkg-x", "platform/gpkg-x/1.0.0/s1/a.gpkg"), ALICE, AUTHOR, 201),
-    ({**lego_like(DATATYPE, "alice-shape")}, ALICE, None, 201),               # a datatype: anyone
+    (hosted("alice/gpkg", ALICE_FILE), ALICE, None, 201),
+    (hosted("bob/gpkg", f"users/{ALICE}/data/bob/gpkg/1.0.0/s1/region.gpkg"), BOB, None, 403),   # her prefix
+    (hosted("bob/gpkg", f"users/{ALICE}/data/bob/gpkg/1.0.0/s1/region.gpkg"), BOB, AUTHOR, 403),  # authors too
+    (hosted("hydrowf/gpkg-x", "platform/hydrowf/gpkg-x/1.0.0/s1/a.gpkg"), ALICE, None, 403),
+    (hosted("hydrowf/gpkg-x", "platform/hydrowf/gpkg-x/1.0.0/s1/a.gpkg"), ALICE, AUTHOR, 201),
+    (lego_like(DATATYPE, "alice/shape"), ALICE, None, 201),                   # a datatype: anyone
 ], ids=["own-prefix", "someone-elses-prefix", "tool-author-on-someone-elses", "platform", "platform-by-author",
         "datatype"])
 def test_who_may_publish_data_follows_where_its_bytes_are(client, lego, sub, groups, status):
@@ -425,15 +462,15 @@ def test_who_may_publish_data_follows_where_its_bytes_are(client, lego, sub, gro
 
 def test_listings_take_the_datatype_kind(client):
     ids = {x["id"] for x in client.get("/legos", params={"kind": "datatype"}).json()}
-    assert {"ngen-run", "hydrofabric", "nwm-retrospective-forcing"} <= ids
+    assert {"hydrowf/ngen-run", "hydrowf/hydrofabric", "hydrowf/nwm-retrospective-forcing"} <= ids
     assert MANAGED not in ids
 
 
 def test_a_data_lego_needs_a_datatype_it_may_use(client):
-    response = post(client, hosted("alice-gpkg", ALICE_FILE, type_id="no-such-type"))
+    response = post(client, hosted("alice/gpkg", ALICE_FILE, type_id="hydrowf/no-such-type"))
     assert response.status_code == 422 and "is not a registered datatype" in response.text
-    assert post(client, lego_like("hydrofabric-gpkg", "alice-shape", visibility="owner")).status_code == 201
-    public = hosted("alice-gpkg", ALICE_FILE, type_id="alice-shape", visibility="public")
+    assert post(client, lego_like("hydrowf/hydrofabric-gpkg", "alice/shape", visibility="owner")).status_code == 201
+    public = hosted("alice/gpkg", ALICE_FILE, type_id="alice/shape", visibility="public")
     public["type"]["version"] = "9.9.9"
     assert post(client, public).status_code == 422                 # a public copy of a private datatype
     assert post(client, {**public, "visibility": "owner"}).status_code == 201
@@ -444,7 +481,7 @@ PRODUCED = {"job": "job-1", "pipeline": {"id": PIPELINE, "version": "0.2.0"}, "s
 
 
 def kept(**extra):
-    return hosted("alice-run", KEPT, type_id="ngen-run", produced_by=PRODUCED, **extra)
+    return hosted("alice/run", KEPT, type_id="hydrowf/ngen-run", produced_by=PRODUCED, **extra)
 
 
 @pytest.mark.parametrize("service, azp, status", [
@@ -474,7 +511,8 @@ def test_a_service_token_is_no_users_token(client):
 
 def test_the_service_cant_put_a_job_output_in_another_users_space(client):
     headers = {**bearer(BOB), "X-Hydrowf-Service-Token": bearer_with_roles(["produced-by-writer"])}
-    assert client.post("/legos", json=kept(), headers=headers).status_code == 403    # Alice's runs/, Bob's token
+    lego = {**kept(), "id": "bob/run"}
+    assert client.post("/legos", json=lego, headers=headers).status_code == 403    # Alice's runs/, Bob's token
 
 
 def test_without_hydrowf_ogcs_client_id_nobody_sets_produced_by(store):
@@ -492,37 +530,40 @@ def test_a_kept_output_without_produced_by_is_its_owners_like_any_hosted_data(cl
 
 
 def test_a_withdrawn_version_leaves_listings_and_new_references_but_still_reads(client):
-    assert post(client, hosted("alice-gpkg", ALICE_FILE, visibility="public")).status_code == 201
-    assert client.delete("/legos/alice-gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204
-    assert "alice-gpkg" not in {x["id"] for x in client.get("/legos").json()}
-    assert client.get("/legos/alice-gpkg").status_code == 404
-    read = client.get("/legos/alice-gpkg/1.0.0")
-    assert read.status_code == 200 and read.headers["Withdrawn-At"] and read.json()["id"] == "alice-gpkg"
-    reader = lego_like("ngiab-prepare", "alice-prepare")
-    reader["steps"][0]["inputs"]["hydrofabric"] = {"data": {"id": "alice-gpkg", "version": "1.0.0"}}
+    assert post(client, hosted("alice/gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    assert client.delete("/legos/alice/gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204
+    assert "alice/gpkg" not in {x["id"] for x in client.get("/legos").json()}
+    assert client.get("/legos/alice/gpkg").status_code == 404
+    read = client.get("/legos/alice/gpkg/1.0.0")
+    assert read.status_code == 200 and read.headers["Withdrawn-At"] and read.json()["id"] == "alice/gpkg"
+    reader = lego_like("hydrowf/ngiab-prepare", "alice/prepare")
+    reader["steps"][0]["inputs"]["hydrofabric"] = {"data": {"id": "alice/gpkg", "version": "1.0.0"}}
     response = post(client, reader)
-    assert response.status_code == 422 and "alice-gpkg@1.0.0 is not a registered data lego" in response.text
-    assert client.delete("/legos/alice-gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204   # again: no change
-    assert client.get("/legos/alice-gpkg/1.0.0").headers["Withdrawn-At"] == read.headers["Withdrawn-At"]
+    assert response.status_code == 422 and "alice/gpkg@1.0.0 is not a registered data lego" in response.text
+    assert client.delete("/legos/alice/gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204   # again: no change
+    assert client.get("/legos/alice/gpkg/1.0.0").headers["Withdrawn-At"] == read.headers["Withdrawn-At"]
     assert read.headers["Withdrawn-At"].endswith("+00:00")              # UTC on SQLite and Postgres alike
 
 
-def test_only_an_ids_owners_withdraw_and_only_data(client):
-    assert post(client, hosted("alice-gpkg", ALICE_FILE, visibility="public")).status_code == 201
-    assert client.delete("/legos/alice-gpkg/1.0.0", headers=bearer(BOB)).status_code == 403
-    assert post(client, hosted("alice-private", f"users/{ALICE}/data/alice-private/1.0.0/s1/x")).status_code == 201
-    assert client.delete("/legos/alice-private/1.0.0", headers=bearer(BOB)).status_code == 404   # can't see it
-    assert client.delete("/legos/alice-gpkg/1.0.0").status_code == 401
+def test_only_a_namespaces_owners_withdraw_and_only_data(client):
+    assert post(client, hosted("alice/gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    assert client.delete("/legos/alice/gpkg/1.0.0", headers=bearer(BOB)).status_code == 403
+    private = hosted("alice/private", f"users/{ALICE}/data/alice/private/1.0.0/s1/x")
+    assert post(client, private).status_code == 201
+    assert client.delete("/legos/alice/private/1.0.0", headers=bearer(BOB)).status_code == 404   # can't see it
+    assert client.delete("/legos/alice/gpkg/1.0.0").status_code == 401
     tool = shipped(TOOL)
     response = client.delete(f"/legos/{TOOL}/{tool['version']}", headers=bearer(BOB, AUTHOR))
     assert response.status_code == 422 and "only data versions are withdrawn" in response.text
 
 
 def test_a_group_member_cant_withdraw_what_another_member_stored(client):
-    alices = hosted("usu-gpkg", f"users/{ALICE}/data/usu-gpkg/1.0.0/s1/region.gpkg", visibility="public")
-    assert post(client, alices, ALICE, USU, owner_group="usu-hydrology").status_code == 201
-    response = client.delete("/legos/usu-gpkg/1.0.0", headers=bearer(BOB, USU))
+    alices = hosted("usu-hydrology/gpkg", f"users/{ALICE}/data/usu-hydrology/gpkg/1.0.0/s1/region.gpkg",
+                    visibility="public")
+    assert post(client, alices, ALICE, USU).status_code == 201
+    response = client.delete("/legos/usu-hydrology/gpkg/1.0.0", headers=bearer(BOB, USU))
     assert response.status_code == 403 and "users/<sub>/" in response.text          # its bytes are Alice's
-    bobs = hosted("usu-gpkg", f"users/{BOB}/data/usu-gpkg/1.1.0/s1/region.gpkg", "1.1.0", visibility="public")
+    bobs = hosted("usu-hydrology/gpkg", f"users/{BOB}/data/usu-hydrology/gpkg/1.1.0/s1/region.gpkg", "1.1.0",
+                  visibility="public")
     assert post(client, bobs, BOB, USU).status_code == 201
-    assert client.delete("/legos/usu-gpkg/1.1.0", headers=bearer(BOB, USU)).status_code == 204   # his own
+    assert client.delete("/legos/usu-hydrology/gpkg/1.1.0", headers=bearer(BOB, USU)).status_code == 204

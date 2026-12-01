@@ -1,10 +1,11 @@
-"""Load a legos.yaml (e.g. hydrowf-platform's registry/legos.yaml) into the registry, as the platform's.
+"""Load a legos.yaml (e.g. hydrowf-ogc's registry/legos.yaml) into the registry, as the platform's.
 
     python -m hydrowf_registry.seed legos.yaml
 
 Brings the database to the latest schema first (Alembic), so seeding a fresh database is safe before the
-service ever starts. Every lego is published public, by the platform (owner `hydrowf`), with its id owned
-by the tool-authors group: tool authors publish the next versions through the API.
+service ever starts. Every lego is published public, by the platform (owner `hydrowf`); its ids are under the
+`hydrowf/` namespace, which belongs to the tool-authors group: tool authors publish the next versions through
+the API.
 
 Datatypes go first, then data, tools and pipelines, since each is checked against what is already stored.
 Seeding again is safe: a version stored with the same content is skipped; one stored with different
@@ -28,7 +29,6 @@ from hydrowf_registry.db import engine_from_env
 from hydrowf_registry.store import LEGO, Duplicate, NotAllowed, Publisher, Store, Stored
 
 PLATFORM = Publisher("hydrowf", frozenset({"tool-authors"}))    # not a Keycloak user: the platform itself
-PLATFORM_GROUP = "tool-authors"
 
 
 def migrate(engine: Engine) -> None:
@@ -65,7 +65,7 @@ def seed(store: Store, legos: list[Lego]) -> tuple[list[str], list[str]]:
         public = lego.model_copy(update={"visibility": Visibility.PUBLIC, "owner": PLATFORM.sub})
         key = f"{lego.id}@{lego.version}"
         try:
-            store.add(public, PLATFORM, owner_group=PLATFORM_GROUP)
+            store.add(public, PLATFORM)            # under hydrowf/: the platform's namespace
             added.append(key)
         except NotAllowed:
             raise ValueError(f"{lego.id} is taken by another owner; the platform can't publish it") from None
