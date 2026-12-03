@@ -216,6 +216,16 @@ def test_the_owner_is_the_token_not_the_body(client, store):
     assert store.get("alice/forcing", "9.9.9", ALICE)[0]["owner"] == ALICE
 
 
+def test_a_memoizable_tool_is_stored_as_memoizable(client):
+    # the registry validates with hydrowf-core's models, which forbid fields they don't know: an older core pin
+    # refuses memoizable tools, and no run could ever reuse an output (hydrowf-core design user-data.md 8)
+    tool = lego_like("hydrowf/cng-to-ngen", memoizable=True)
+    response = post(client, tool, groups=AUTHOR)
+    assert response.status_code == 201, response.text
+    stored = client.get("/legos/hydrowf/cng-to-ngen/9.9.9", headers=bearer(ALICE, AUTHOR))
+    assert stored.json()["memoizable"] is True
+
+
 def test_a_version_is_immutable(client):
     lego = lego_like(EXTERNAL, "alice/forcing", visibility="public")
     assert post(client, lego).status_code == 201
