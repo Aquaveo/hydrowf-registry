@@ -1,9 +1,9 @@
-"""Load a legos.yaml (e.g. hydrowf-ogc's registry/legos.yaml) into the registry, as the platform's.
+"""Load an entries.yaml (e.g. hydrowf-ogc's registry/entries.yaml) into the registry, as the platform's.
 
-    python -m hydrowf_registry.seed legos.yaml [--group ciroh --group usu-hydrology ...]
+    python -m hydrowf_registry.seed entries.yaml [--group ciroh --group usu-hydrology ...]
 
 Brings the database to the latest schema first (Alembic), so seeding a fresh database is safe before the
-service ever starts. Every lego is published public, by the platform (owner `hydrowf`); its ids are under the
+service ever starts. Every entry is published public, by the platform (owner `hydrowf`); its ids are under the
 `hydrowf/` namespace, which belongs to the tool-authors group: tool authors publish the next versions through
 the API.
 
@@ -25,11 +25,11 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine
 
-from hydrowf_core.models import LEGOS, DataLego, DatatypeLego, Lego, ToolLego
-from hydrowf_core.models.lego import Visibility
+from hydrowf_core.models import ENTRIES, DataSource, DataType, Entry, Tool
+from hydrowf_core.models.entries import Visibility
 
 from hydrowf_registry.db import engine_from_env
-from hydrowf_registry.store import LEGO, Duplicate, NotAllowed, Publisher, Store, Stored
+from hydrowf_registry.store import ENTRY, Duplicate, NotAllowed, Publisher, Store, Stored
 
 PLATFORM = Publisher("hydrowf", frozenset({"tool-authors"}))    # not a Keycloak user: the platform itself
 
@@ -43,37 +43,37 @@ def migrate(engine: Engine) -> None:
         command.upgrade(config, "head")
 
 
-def order(lego: Lego) -> int:
-    for rank, kind in enumerate((DatatypeLego, DataLego, ToolLego)):
-        if isinstance(lego, kind):
+def order(entry: Entry) -> int:
+    for rank, kind in enumerate((DataType, DataSource, Tool)):
+        if isinstance(entry, kind):
             return rank
     return 3                                   # a pipeline
 
 
-def same(stored: Stored | None, lego: Lego) -> bool:
-    """Whether a stored lego is `lego`, as the current core reads both: a field a newer core added with a
-    default doesn't make an unchanged lego look changed."""
+def same(stored: Stored | None, entry: Entry) -> bool:
+    """Whether a stored entry is `entry`, as the current core reads both: a field a newer core added with a
+    default doesn't make an unchanged entry look changed."""
     if stored is None:
         return False
     try:
-        return LEGO.validate_python(stored.body) == lego
+        return ENTRY.validate_python(stored.body) == entry
     except ValueError:                     # stored by a core whose models no longer read it
         return False
 
 
-def seed(store: Store, legos: list[Lego]) -> tuple[list[str], list[str]]:
+def seed(store: Store, entries: list[Entry]) -> tuple[list[str], list[str]]:
     """(added, skipped) as id@version; ValueError for a stored version whose content differs."""
     added, skipped = [], []
-    for lego in sorted(legos, key=order):
-        public = lego.model_copy(update={"visibility": Visibility.PUBLIC, "owner": PLATFORM.sub})
-        key = f"{lego.id}@{lego.version}"
+    for entry in sorted(entries, key=order):
+        public = entry.model_copy(update={"visibility": Visibility.PUBLIC, "owner": PLATFORM.sub})
+        key = f"{entry.id}@{entry.version}"
         try:
             store.add(public, PLATFORM)            # under hydrowf/: the platform's namespace
             added.append(key)
         except NotAllowed as err:
-            raise ValueError(f"{lego.id}: the platform can't publish it: {err}") from None
+            raise ValueError(f"{entry.id}: the platform can't publish it: {err}") from None
         except Duplicate:
-            if not same(store.get(lego.id, lego.version, PLATFORM.sub), public):
+            if not same(store.get(entry.id, entry.version, PLATFORM.sub), public):
                 raise ValueError(f"{key} is stored with different content; bump its version") from None
             skipped.append(key)
     return added, skipped
@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(engine)
     reserved = [group for group in args.group if store.reserve_group(group)]
     print(f"groups reserved {len(reserved)}: {' '.join(reserved) or '-'}")
-    added, skipped = seed(store, LEGOS.validate_python(yaml.safe_load(args.file.read_text())))
+    added, skipped = seed(store, ENTRIES.validate_python(yaml.safe_load(args.file.read_text())))
     print(f"added {len(added)}: {' '.join(added) or '-'}")
     print(f"already there {len(skipped)}: {' '.join(skipped) or '-'}")
     return 0

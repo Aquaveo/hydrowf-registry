@@ -1,4 +1,4 @@
-# hydrowf-registry: the lego registry (hydrowf_registry.app) on uvicorn, port 8000.
+# hydrowf-registry: the entry registry (hydrowf_registry.app) on uvicorn, port 8000.
 #
 #   docker build -t hydrowf-registry .
 #   docker run --rm -p 8000:8000 -v registry-data:/data hydrowf-registry          # SQLite in the volume
@@ -8,7 +8,7 @@
 # environment: HYDROWF_OIDC_ISSUER and HYDROWF_OIDC_AUDIENCE (bearer tokens, as hydrowf-ogc), and
 # FORWARDED_ALLOW_IPS (the ingress addresses whose X-Forwarded-* headers uvicorn trusts).
 # Seed (also migrates, so it is safe on a fresh database): docker run ... hydrowf-registry \
-#   python -m hydrowf_registry.seed /path/to/legos.yaml
+#   python -m hydrowf_registry.seed /path/to/entries.yaml
 # On a cluster with several replicas, run the migrations once (an init Job) rather than at every start.
 
 ARG PYTHON=3.12-slim-bookworm
