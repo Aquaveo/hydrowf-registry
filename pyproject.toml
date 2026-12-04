@@ -1,7 +1,7 @@
 [project]
 name = "hydrowf-registry"
 version = "0.1.0"
-description = "hydrowf lego registry: versioned tool, data and pipeline legos over HTTP"
+description = "hydrowf entry registry: versioned tools, datatypes, data and pipelines over HTTP"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
@@ -23,7 +23,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-hydrowf-core = { git = "https://github.com/Aquaveo/hydrowf-core", rev = "24760fe" }
+hydrowf-core = { git = "https://github.com/Aquaveo/hydrowf-core", rev = "d481307" }
 
 [build-system]
 requires = ["hatchling"]

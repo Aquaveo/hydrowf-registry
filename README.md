@@ -1,34 +1,34 @@
 # hydrowf-registry
 
-The hydrowf lego registry: tool, datatype, data and pipeline legos, versioned and shared over HTTP. Built on
-FastAPI; the lego models and their checks come from
+The hydrowf entry registry: tools, datatypes, data and pipelines, versioned and shared over HTTP. Built on
+FastAPI; the entry models and their checks come from
 [hydrowf-core](https://github.com/Aquaveo/hydrowf-core) (`hydrowf_core.models`, `hydrowf_core.registry`),
 and so do bearer tokens (`hydrowf_core.auth`), shared with hydrowf-ogc.
 
 ```
 client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ──▶ SQLite (local) / Postgres (cluster)
                                   │                    └─ hydrowf_core: models validate, registry.check
-                                  └─ publish_problem(): who may add which lego
+                                  └─ publish_problem(): who may add which entry
 ```
 
 ## Routes
 
 | Route | Who | What |
 |---|---|---|
-| `GET /legos?kind=tool\|datatype\|data\|pipeline` | anyone | The legos the caller may see: public ones and their own, not withdrawn |
-| `GET /legos?namespace=<ns>` | anyone | The same, under one namespace |
-| `GET /legos/{ns}/{name}` | anyone | That lego's versions, oldest first, not withdrawn |
-| `GET /legos/{ns}/{name}/{version}` | anyone | One lego; a withdrawn one with a `Withdrawn-At` header |
-| `POST /legos` | a bearer token | Publishes one lego version (201, `Location`) |
-| `DELETE /legos/{ns}/{name}/{version}` | the namespace's owners | Withdraws a data version (204) |
-| `GET /docs`, `GET /openapi.json` | anyone | The API, with the lego schemas |
+| `GET /entries?kind=tool\|datatype\|data\|pipeline` | anyone | The entries the caller may see: public ones and their own, not withdrawn |
+| `GET /entries?namespace=<ns>` | anyone | The same, under one namespace |
+| `GET /entries/{ns}/{name}` | anyone | That entry's versions, oldest first, not withdrawn |
+| `GET /entries/{ns}/{name}/{version}` | anyone | One entry; a withdrawn one with a `Withdrawn-At` header |
+| `POST /entries` | a bearer token | Publishes one entry version (201, `Location`) |
+| `DELETE /entries/{ns}/{name}/{version}` | the namespace's owners | Withdraws a data version (204) |
+| `GET /docs`, `GET /openapi.json` | anyone | The API, with the entry schemas |
 
-- **Visibility.** A caller sees public legos and their own. Someone else's private lego is 404, the
+- **Visibility.** A caller sees public entries and their own. Someone else's private entry is 404, the
   same as a missing one. `group` visibility counts as `owner` until groups can share.
-- **Who may publish what** (`publish_problem`). A data lego's `location` is a read capability (Argo stages
+- **Who may publish what** (`publish_problem`). A data source's `location` is a read capability (Argo stages
   hosted data with the cluster's credentials), so the rule for data follows where its bytes are:
 
-  | Lego | Needs |
+  | Entry | Needs |
   |---|---|
   | tool | Keycloak group `tool-authors` |
   | datatype (a shape, no bytes) | any signed-in user |
@@ -45,8 +45,8 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
   period it covers; a static dataset gives its release as both): `422` otherwise. hydrowf-ogc fills `extent`
   from the data's manifest when it publishes an upload or a kept output. Private data and Iceberg tables
   aren't checked. Checked at publish only: seeding and stored versions are as they were.
-- **Withdrawing.** The owners of a data lego's id may withdraw a version (`DELETE`). It leaves listings
-  and what new legos may reference; reading it by id and version still answers, with `Withdrawn-At`, its
+- **Withdrawing.** The owners of a data source's id may withdraw a version (`DELETE`). It leaves listings
+  and what new entries may reference; reading it by id and version still answers, with `Withdrawn-At`, its
   body as published, so past runs still read what it was. Tools, datatypes and pipelines aren't withdrawn.
 
 - **Ids are `<namespace>/<name>`, and the namespace is the owner** (hydrowf-core
@@ -54,7 +54,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 
   | Namespace | Who publishes under it |
   |---|---|
-  | `hydrowf` | the `tool-authors` group (the platform; the seed's legos) |
+  | `hydrowf` | the `tool-authors` group (the platform; the seed's entries) |
   | a top-level Keycloak group, e.g. `usu-hydrology` | its members |
   | a username (the token's `preferred_username`, lower-cased) | that user |
 
@@ -80,13 +80,13 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 - **Versions are immutable.** Publishing an existing `id@version` is 409 for the namespace's owners; anyone
   else gets the 403 above first, so nobody can probe which versions of a private id exist. A change is a new
   version, of at most 32 characters.
-- **Checks.** The models validate a lego (422), then `registry.check` runs it against the legos it
-  references (a tool's datatypes, a data lego's datatype, a pipeline's tools, data and the datatypes they
+- **Checks.** The models validate an entry (422), then `registry.check` runs it against the entries it
+  references (a tool's datatypes, a data source's datatype, a pipeline's tools, data and the datatypes they
   carry), found among those its publisher can see, not withdrawn;
-  for a **public** lego, among public legos only, so a public lego never depends on a private one. Only
-  the problems the new lego brings are reported. Every 422 has FastAPI's shape (`loc`, `msg`, `type`).
+  for a **public** entry, among public entries only, so a public entry never depends on a private one. Only
+  the problems the new entry brings are reported. Every 422 has FastAPI's shape (`loc`, `msg`, `type`).
 - **Reads return what was stored**, without validating it again, so a stricter hydrowf-core later can't
-  make old legos unreadable.
+  make old entries unreadable.
 - **The owner** is the token's `sub`, whatever the body says.
 - **Tokens.** Reads need none, but a bad token is 401 even on a read. 401s carry
   `WWW-Authenticate: Bearer` (`error="invalid_token"` when a token was sent).
@@ -97,7 +97,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 ```bash
 uv sync
 uv run alembic upgrade head                                   # SQLite: ./registry.db
-uv run python -m hydrowf_registry.seed ../hydrowf-ogc/registry/legos.yaml --group usu-hydrology
+uv run python -m hydrowf_registry.seed ../hydrowf-ogc/registry/entries.yaml --group usu-hydrology
 HYDROWF_OIDC_ISSUER=http://localhost:8080/realms/hydrowf HYDROWF_OIDC_AUDIENCE=hydrowf-api \
   uv run uvicorn --factory hydrowf_registry.app:app_from_env --port 8002
 ```
@@ -116,7 +116,7 @@ docker run --rm -p 8002:8000 -v registry-data:/data --env-file registry.env hydr
 | `HYDROWF_OGC_CLIENT_ID` | hydrowf-ogc's Keycloak client: the `azp` its service token must have to set `produced_by`. Without it, no request may |
 | `FORWARDED_ALLOW_IPS` | The ingress addresses whose `X-Forwarded-*` headers uvicorn trusts |
 
-The seed brings the database to the latest schema first (Alembic), then publishes a `legos.yaml` as the
+The seed brings the database to the latest schema first (Alembic), then publishes an `entries.yaml` as the
 platform's: public, owner `hydrowf`, ids owned by the `tool-authors` group; datatypes first, then data,
 tools and pipelines. Seeding again skips what is stored; a stored version whose content differs is an error.
 
@@ -146,16 +146,16 @@ uv run pytest
 
 ## Known gaps
 
-- **No deprecating** a lego version (data versions can be withdrawn), and a namespace is reassigned only by
+- **No deprecating** an entry version (data versions can be withdrawn), and a namespace is reassigned only by
   hand, in SQL (above).
 - **Namespaces are first come, first served** for usernames: reserve every publishing group's namespace when
   seeding (`--group`), so a same-named user can't take it first.
-- **No per-user quota** on how many legos one caller publishes.
+- **No per-user quota** on how many entries one caller publishes.
 - **External data URLs are checked by name only.** hydrowf-core refuses localhost, private, link-local
   and numeric hosts, but a public name can still resolve to an internal address: whatever fetches these
   URLs for users must check the address it connects to (SSRF).
 - **Migrations run at every start** (Dockerfile). With several replicas on Postgres, run them once
   instead (an init Job) so two starts don't race.
-- **Listings sort in Python** after one query; fine for thousands of legos.
-- **Group visibility isn't read yet.** A caller sees public legos and their own; a lego shared with
+- **Listings sort in Python** after one query; fine for thousands of entries.
+- **Group visibility isn't read yet.** A caller sees public entries and their own; an entry shared with
   their group isn't listed to them.

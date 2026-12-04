@@ -98,7 +98,7 @@
   storage: {driver: stac, format: other, archive: tgz}    # a working folder: one .tgz, its s3 URL in results
 
 # Images built in hydrowf-tools (nextgen/<tool>/Dockerfile) are released by a tag <tool>/v<version>,
-# which publishes ghcr.io/aquaveo/<tool>:<version>. Each is pinned here by digest (the lego model takes
+# which publishes ghcr.io/aquaveo/<tool>:<version>. Each is pinned here by digest (the entry model takes
 # a tag or a digest, not both), with the version it was released as in a comment.
 
 # From hydrowf-tools nextgen/ngiab-preprocess (the spec it was copied from).
