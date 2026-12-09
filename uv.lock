@@ -294,7 +294,7 @@ wheels = [
 [[package]]
 name = "hydrowf-core"
 version = "0.1.0"
-source = { git = "https://github.com/Aquaveo/hydrowf-core?rev=675ab2d#675ab2d1323a1a7daf64455ba468265d939c83bb" }
+source = { git = "https://github.com/Aquaveo/hydrowf-core?rev=bec6fed#bec6fed6edfa9a7e45efc49583281b0d000cbb93" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -330,7 +330,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "hydrowf-core", extras = ["auth"], git = "https://github.com/Aquaveo/hydrowf-core?rev=675ab2d" },
+    { name = "hydrowf-core", extras = ["auth"], git = "https://github.com/Aquaveo/hydrowf-core?rev=bec6fed" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "sqlalchemy", specifier = ">=2.1.9" },
