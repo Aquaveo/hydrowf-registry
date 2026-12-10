@@ -2,8 +2,9 @@
 
     uvicorn --factory hydrowf_registry.app:app_from_env --host 0.0.0.0 --port 8000
 
-    GET    /entries?kind=tool|datatype|data|pipeline   the entries the caller may see (public ones and their
-                                                     own), not withdrawn
+    GET    /entries?kind=tool|datatype|data|schema|config|pipeline
+                                            the entries the caller may see (public ones and their own), not
+                                            withdrawn
     GET    /entries?namespace=<ns>          ... only those under one namespace
     GET    /entries/{ns}/{name}             that entry's versions the caller may see, oldest first, not withdrawn
     GET    /entries/{ns}/{name}/{version}   one entry; someone else's private entry is 404, like a missing one; a
@@ -44,6 +45,7 @@ from hydrowf_core.models import DataSource, Entry
 from hydrowf_core.models.entries import NAME, NAMESPACE, SemVer
 
 from hydrowf_registry.db import engine_from_env
+from hydrowf_registry.isolate import Busy
 from hydrowf_registry.store import (Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store, catalog_problem,
                                     publish_problem)
 
@@ -117,8 +119,8 @@ class BodyLimit:
 def create_app(store: Store, bearer: BearerAuth | None, service_client: str | None = None) -> FastAPI:
     """`service_client`: hydrowf-ogc's Keycloak client id, the only `azp` a service token may have; None:
     no request may set produced_by."""
-    app = FastAPI(title="hydrowf-registry", description="Versioned tools, datatypes, data and pipelines",
-                  version="0.1.0")
+    app = FastAPI(title="hydrowf-registry", version="0.1.0",
+                  description="Versioned tools, datatypes, data, schemas, configs and pipelines")
 
     def caller(authorization: Annotated[str | None, Header()] = None) -> Publisher | None:
         """The token's caller, None without a bearer credential, 401 for any bearer credential not
@@ -158,7 +160,7 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
 
     @app.get("/entries", responses=ENTRY_LIST)
     def list_entries(who: Annotated[Publisher | None, Depends(caller)],
-                     kind: Literal["tool", "datatype", "data", "pipeline"] | None = None,
+                     kind: Literal["tool", "datatype", "data", "schema", "config", "pipeline"] | None = None,
                      namespace: Annotated[str | None, Query(pattern=rf"^{NAMESPACE}$")] = None) -> list[dict]:
         return store.visible(sub_of(who), kind=kind, namespace=namespace)
 
@@ -213,6 +215,8 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
             raise HTTPException(403, str(err)) from err
         except Invalid as err:
             raise unprocessable(err.problems) from err
+        except Busy as err:                # configs' checks are queued (isolate.CONCURRENT)
+            raise HTTPException(503, str(err), headers={"Retry-After": "10"}) from err
         ns, _, name = stored.id.partition("/")
         response.headers["Location"] = str(request.url_for("get_entry", ns=ns, name=name, version=stored.version))
         return stored.model_dump(mode="json")

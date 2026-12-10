@@ -21,7 +21,9 @@ from sqlalchemy import create_engine, insert, text
 from hydrowf_core.auth import BearerAuth
 from hydrowf_core.models import ENTRIES
 
-from hydrowf_registry import app as registry_app
+from hydrowf_core.registry import check
+
+from hydrowf_registry import app as registry_app, isolate
 from hydrowf_registry.db import entry_ids, entries, metadata
 from hydrowf_registry.seed import PLATFORM, migrate, seed
 from hydrowf_registry.store import ENTRY, Publisher, Store
@@ -675,3 +677,119 @@ def test_the_seed_reserves_the_groups_it_is_given(engine, monkeypatch, capsys):
     with engine.connect() as conn:
         rows = dict(conn.execute(text("SELECT name, kind FROM namespaces")).all())
     assert rows == {"hydrowf": "platform", "ciroh": "group", "usu-hydrology": "group"}
+
+
+# ---- schemas and configs (design hydrowf-core configs.md 7)
+
+EVAL = {"kind": "schema", "id": "alice/eval", "version": "1.0.0", "title": "evaluation",
+        "json_schema": {"type": "object", "required": ["metrics"], "additionalProperties": False,
+                        "properties": {"metrics": {"type": "array", "items": {"enum": ["kge", "nse"]}}}}}
+EVAL_REF = {"id": "alice/eval", "version": "1.0.0"}
+QUICK = {"kind": "config", "id": "alice/quick", "version": "0.1.0", "title": "quick", "type": EVAL_REF,
+         "value": {"metrics": ["kge"]}}
+
+
+def test_anyone_publishes_a_schema_and_a_config_and_reads_them_back(client):
+    assert post(client, EVAL).status_code == 201
+    assert post(client, QUICK).status_code == 201
+    got = client.get("/entries/alice/quick/0.1.0", headers=bearer())
+    assert got.status_code == 200 and got.json()["value"] == {"metrics": ["kge"]}
+    assert [e["id"] for e in client.get("/entries?kind=schema", headers=bearer()).json()] == ["alice/eval"]
+    assert [e["id"] for e in client.get("/entries?kind=config", headers=bearer()).json()] == ["alice/quick"]
+    assert client.get("/entries/alice/quick/0.1.0").status_code == 404        # private: alice's alone
+
+
+def test_a_config_that_breaks_its_schema_is_refused(client):
+    post(client, EVAL)
+    response = post(client, {**QUICK, "value": {"metrics": ["rmse"]}})
+    assert response.status_code == 422
+    assert "metrics/0: 'rmse' is not one of ['kge', 'nse']" in response.json()["detail"][0]["msg"]
+
+
+def test_a_schema_in_someone_elses_namespace_is_403(client):
+    assert post(client, {**EVAL, "id": "bob/eval"}).status_code == 403
+    assert post(client, {**EVAL, "id": "hydrowf/eval"}).status_code == 403     # the platform's: tool-authors
+
+
+def test_a_public_config_needs_a_public_schema(client):
+    post(client, EVAL)                                                          # private
+    response = post(client, {**QUICK, "visibility": "public"})
+    assert response.status_code == 422 and "not a registered schema" in response.json()["detail"][0]["msg"]
+
+
+def test_a_public_tool_names_only_its_own_or_the_platforms_schemas(client):
+    post(client, {**EVAL, "visibility": "public"})
+    tool = entry_like(TOOL, "hydrowf/evaluate", inputs=[{"name": "settings", "type": "config",
+                                                         "schemas": [EVAL_REF]}], outputs=[], args=["{settings}"],
+                      visibility="public")
+    response = post(client, tool, groups=AUTHOR)
+    assert response.status_code == 422 and "names schemas of its own namespace" in response.json()["detail"][0]["msg"]
+
+
+def test_a_pipeline_loads_the_configs_it_names(client):
+    post(client, EVAL)
+    post(client, QUICK)
+    tool = {"kind": "tool", "id": "alice/evaluate", "version": "0.1.0", "title": "evaluate", "image": "busybox:1.36",
+            "args": ["{settings}"], "inputs": [{"name": "settings", "type": "config", "schemas": [EVAL_REF]}]}
+    assert post(client, tool, groups=AUTHOR).status_code == 201
+    pipeline = {"kind": "pipeline", "id": "alice/eval-run", "version": "0.1.0", "title": "run", "inputs": [],
+                "steps": [{"name": "s", "tool": {"id": "alice/evaluate", "version": "0.1.0"},
+                           "inputs": {"settings": {"config": {"id": "alice/quick", "version": "0.1.0"}}}}]}
+    assert post(client, pipeline).status_code == 201
+    missing = {**pipeline, "version": "0.2.0", "steps": [{**pipeline["steps"][0], "inputs": {
+        "settings": {"config": {"id": "alice/quick", "version": "9.0.0"}}}}]}
+    response = post(client, missing)
+    assert response.status_code == 422 and "alice/quick@9.0.0" in response.json()["detail"][0]["msg"]
+
+
+def test_a_config_is_not_withdrawn(client):
+    post(client, EVAL)
+    post(client, QUICK)
+    response = client.delete("/entries/alice/quick/0.1.0", headers=bearer())
+    assert response.status_code == 422 and "only data versions" in response.json()["detail"][0]["msg"]
+
+
+def test_checking_a_config_past_its_time_is_refused(client, monkeypatch):
+    post(client, EVAL)
+    monkeypatch.setattr(isolate, "SECONDS", 0.0001)
+    response = post(client, QUICK)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["msg"] == ("checking alice/quick@0.1.0 took more than 0.0001 seconds: its "
+                                                   "schema is too costly")
+    monkeypatch.undo()
+    assert post(client, QUICK).status_code == 201                               # nothing was stored before
+
+
+def test_a_check_past_its_memory_is_too_costly():
+    schema = ENTRY.validate_python(EVAL)
+    config = ENTRY.validate_python({**QUICK, "value": {"metrics": ["kge"] * 20_000}})
+    with pytest.raises(isolate.TooCostly, match="MiB"):              # below what the child holds: no new memory
+        isolate.new_problems([schema], config, memory=64 * 1024 * 1024)
+
+
+def test_checks_wait_for_a_free_slot(client, monkeypatch):
+    post(client, EVAL)
+    for _ in range(isolate.CONCURRENT):
+        isolate._slots.acquire()
+    try:
+        monkeypatch.setattr(isolate, "WAIT", 0.05)
+        response = post(client, QUICK)
+    finally:
+        for _ in range(isolate.CONCURRENT):
+            isolate._slots.release()
+    assert response.status_code == 503 and response.headers["Retry-After"] == "10"
+
+
+def test_the_seed_puts_schemas_and_configs_before_the_tools_that_name_them(store):
+    tool = {"kind": "tool", "id": "hydrowf/evaluate", "version": "0.1.0", "title": "evaluate", "image": "busybox:1.36",
+            "args": ["{settings}"], "inputs": [{"name": "settings", "type": "config",
+                                                "schemas": [{"id": "hydrowf/eval", "version": "1.0.0"}]}]}
+    schema = {**EVAL, "id": "hydrowf/eval"}
+    config = {**QUICK, "id": "hydrowf/quick", "type": {"id": "hydrowf/eval", "version": "1.0.0"}}
+    added, _ = seed(store, ENTRIES.validate_python([tool, config, schema]))
+    assert added == ["hydrowf/eval@1.0.0", "hydrowf/quick@0.1.0", "hydrowf/evaluate@0.1.0"]
+
+
+def test_the_isolated_check_finds_what_check_finds():
+    schema, config = ENTRY.validate_python(EVAL), ENTRY.validate_python({**QUICK, "value": {"metrics": [1]}})
+    assert isolate.new_problems([schema], config) == check([schema, config])

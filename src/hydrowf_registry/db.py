@@ -43,7 +43,7 @@ namespaces = Table(
 entry_ids = Table(
     "entry_ids", metadata,
     Column("id", String(103), primary_key=True),         # EntryId: <namespace>/<name>, at most 103 characters
-    Column("kind", String(16), nullable=False),          # tool, datatype, data, pipeline
+    Column("kind", String(16), nullable=False),          # tool, datatype, data, schema, config, pipeline
     Column("created_at", DateTime(timezone=True), nullable=False, default=now),
 )
 

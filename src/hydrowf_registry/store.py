@@ -19,10 +19,16 @@ An id's first version fixes its kind (entry_ids); the kind can't change. NotAllo
 Versions are immutable: an existing (id, version) is Duplicate, told only to the namespace's owners (anyone
 else gets NotAllowed first, so private versions can't be probed).
 
-Checks: the entry is validated against the entries it references (a tool's datatypes, a data source's datatype,
-a pipeline's tools, data and the datatypes they carry), looked up among those its publisher can see; a
-public entry only among public entries, so a public entry never depends on a private one. Only the problems
-the new entry brings are Invalid.
+Checks: the entry is validated against the entries it references (a tool's datatypes and schemas, a data source's
+datatype, a config's schema, a pipeline's tools, data, configs, its config inputs' schemas and the datatypes they
+carry), looked up among those its publisher can see; a public entry only among public entries, so a public
+entry never depends on a private one. Only the problems the new entry brings are Invalid. When a config is
+among them, checking runs someone's JSON Schema: it runs in a separate process with a time and memory limit, at
+most two at once (hydrowf_registry.isolate), between two short database transactions, so a slow check holds no
+connection or lock.
+
+Schemas and configs (design hydrowf-core configs.md 7): anyone may publish them, in a namespace of theirs; they
+can't be withdrawn (pipelines and memo keys name them, and they hold no bytes anyone pays to keep).
 
 Withdrawn: the owners of a data source's namespace may withdraw a version, if they may also publish where its
 bytes are (publish_problem: never another user's users/<sub>/). It is left out of listings and of what
@@ -40,11 +46,12 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Connection, Engine, insert, or_, select, tuple_, update
 from sqlalchemy.exc import DataError, IntegrityError
 
-from hydrowf_core.models import DataSource, DataInput, Entry, Pipeline, Tool
+from hydrowf_core.models import Config, ConfigInput, DataSource, DataInput, Entry, Pipeline, Tool
 from hydrowf_core.models.entries import NAMESPACE, RESERVED_NAMESPACES, Visibility, namespace_of
 from hydrowf_core.registry import check
 
 from hydrowf_registry.db import entry_ids, entries, namespaces, now
+from hydrowf_registry.isolate import TooCostly, new_problems
 
 LOGGER = logging.getLogger(__name__)
 ENTRY = TypeAdapter(Entry)
@@ -133,16 +140,20 @@ class Invalid(Exception):
 
 
 def platform_tool_problem(entry: Entry) -> str | None:
-    """Why a public tool may not name the datatypes it names: only its own namespace's or the platform's, so
-    nobody else decides how a public tool's outputs are stored (render uses a datatype's newest version, which
-    only its namespace's owners publish). design namespaces.md 4."""
+    """Why a public tool may not name the datatypes or schemas it names: only its own namespace's or the
+    platform's, so nobody else decides how a public tool's outputs are stored (render uses a datatype's newest
+    version, which only its namespace's owners publish) or what it is fed. design namespaces.md 4, configs.md 7."""
     if not isinstance(entry, Tool) or entry.visibility != Visibility.PUBLIC:
         return None
     allowed = {namespace_of(entry.id), PLATFORM_NAMESPACE}
-    foreign = sorted({d for param in entry.inputs + entry.outputs for d in param.choices
-                      if namespace_of(d) not in allowed})
+    params = entry.inputs + entry.outputs
+    foreign = sorted({d for param in params for d in param.choices if namespace_of(d) not in allowed})
     if foreign:
         return (f"tool {entry.id}: a public tool names datatypes of its own namespace or {PLATFORM_NAMESPACE}/ "
+                f"only, not {', '.join(foreign)}")
+    foreign = sorted({ref.id for param in params for ref in param.schemas if namespace_of(ref.id) not in allowed})
+    if foreign:
+        return (f"tool {entry.id}: a public tool names schemas of its own namespace or {PLATFORM_NAMESPACE}/ "
                 f"only, not {', '.join(foreign)}")
     return None
 
@@ -161,12 +172,15 @@ def references(entry: Entry) -> tuple[set[tuple[str, str]], set[str]]:
     datatype_ids: set[str] = set()
     if isinstance(entry, Tool):              # a parameter's datatype, or the formats an output can write
         datatype_ids = {data for param in entry.inputs + entry.outputs for data in param.choices}
-    elif isinstance(entry, DataSource):
+        keys = {ref.key() for param in entry.inputs for ref in param.schemas}
+    elif isinstance(entry, (DataSource, Config)):
         keys.add(entry.type.key())
     elif isinstance(entry, Pipeline):
+        keys = {ref.key() for param in entry.inputs for ref in param.schemas}      # config inputs
         for step in entry.steps:
             keys.add(step.tool.key())
             keys |= {src.data.key() for src in step.inputs.values() if isinstance(src, DataInput)}
+            keys |= {src.config.key() for src in step.inputs.values() if isinstance(src, ConfigInput)}
     return keys, datatype_ids
 
 
@@ -329,21 +343,31 @@ class Store:
             raise Invalid([f"{entry.id} is a {row['kind']} entry; a new version can't change its kind"])
 
     def add(self, entry: Entry, by: Publisher) -> Entry:
+        """Publish `entry` as `by`'s. First a short read (whose namespace, whether the version exists, what the
+        entry references), then the check, holding no connection (it may run someone's schema for seconds), then
+        one transaction that claims the id and stores the version. A reference withdrawn in between is the race
+        withdraw() already accepts. NotAllowed, Duplicate, Invalid, or Busy (isolate) when checks are queued."""
         entry = entry.model_copy(update={"owner": by.sub})
         key = f"{entry.id}@{entry.version}"
+        same = (entries.c.id == entry.id, entries.c.version == entry.version)
         try:
-            with self.engine.begin() as conn:            # one transaction: the claim and the version together
-                self._claim(conn, entry, by)              # first: a non-owner can't probe which versions exist
-                same = (entries.c.id == entry.id, entries.c.version == entry.version)
+            with self.engine.connect() as conn:
+                if problem := self._namespace_problem(conn, namespace_of(entry.id), by, record=False):
+                    raise NotAllowed(problem)     # first: a non-owner can't probe which versions exist
                 if conn.scalar(select(entries.c.id).where(*same)):
                     raise Duplicate(f"{key} exists; publish a new version")
-                if problem := platform_tool_problem(entry):
-                    raise Invalid([problem])
+                kind = conn.scalar(select(entry_ids.c.kind).where(entry_ids.c.id == entry.id))
+                if kind is not None and kind != entry.kind:      # early; _claim decides
+                    raise Invalid([f"{entry.id} is a {kind} entry; a new version can't change its kind"])
                 referenced = self._referenced(conn, entry, by.sub)
-                before = set(check(referenced))
-                problems = [p for p in check(referenced + [entry]) if p not in before]
-                if problems:
-                    raise Invalid(problems)
+            if problem := platform_tool_problem(entry):
+                raise Invalid([problem])
+            if problems := self._problems(referenced, entry, key):
+                raise Invalid(problems)
+            with self.engine.begin() as conn:            # one transaction: the claim and the version together
+                self._claim(conn, entry, by)
+                if conn.scalar(select(entries.c.id).where(*same)):
+                    raise Duplicate(f"{key} exists; publish a new version")
                 conn.execute(insert(entries).values(
                     id=entry.id, version=entry.version, kind=entry.kind, owner=by.sub,
                     visibility=entry.visibility.value, body=entry.model_dump(mode="json")))
@@ -353,3 +377,15 @@ class Store:
             LOGGER.warning("publishing %s: %s", key, err.orig)
             raise Invalid(["a value is too long for the registry's database"]) from err
         return entry
+
+    @staticmethod
+    def _problems(referenced: list[Entry], entry: Entry, key: str) -> list[str]:
+        """The problems `entry` brings to `referenced`; in a separate process when that runs someone's schema
+        (a config among them)."""
+        if not any(isinstance(x, Config) for x in referenced + [entry]):
+            before = set(check(referenced))
+            return [p for p in check(referenced + [entry]) if p not in before]
+        try:
+            return new_problems(referenced, entry)
+        except TooCostly as err:
+            raise Invalid([f"checking {key} took {err}: its schema is too costly"]) from err

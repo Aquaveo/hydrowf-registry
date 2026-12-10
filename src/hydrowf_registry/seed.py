@@ -10,7 +10,8 @@ the API.
 `--group` reserves Keycloak groups' namespaces before any user can take the same name as their username
 (design hydrowf-core namespaces.md 4): run it with every group that will publish.
 
-Datatypes go first, then data, tools and pipelines, since each is checked against what is already stored.
+Datatypes go first, then data, schemas, configs, tools and pipelines, since each is checked against what is
+already stored.
 Seeding again is safe: a version stored with the same content is skipped; one stored with different
 content is an error (versions are immutable: bump the version in the file instead).
 """
@@ -25,7 +26,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine
 
-from hydrowf_core.models import ENTRIES, DataSource, DataType, Entry, Tool
+from hydrowf_core.models import ENTRIES, ConfigSchema, DataSource, DataType, Entry, Tool
+from hydrowf_core.models import Config as ConfigEntry      # Config is alembic's here
 from hydrowf_core.models.entries import Visibility
 
 from hydrowf_registry.db import engine_from_env
@@ -44,10 +46,10 @@ def migrate(engine: Engine) -> None:
 
 
 def order(entry: Entry) -> int:
-    for rank, kind in enumerate((DataType, DataSource, Tool)):
+    for rank, kind in enumerate((DataType, DataSource, ConfigSchema, ConfigEntry, Tool)):
         if isinstance(entry, kind):
             return rank
-    return 3                                   # a pipeline
+    return 5                                   # a pipeline
 
 
 def same(stored: Stored | None, entry: Entry) -> bool:
