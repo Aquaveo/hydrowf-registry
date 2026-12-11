@@ -417,6 +417,16 @@ def test_a_pipeline_cant_read_in_place_an_output_stored_as_one_tgz(client):
     assert any(".tgz" in problem["msg"] for problem in response.json()["detail"])
 
 
+def test_a_pipelines_labels_are_stored_and_read_back(client):
+    pipeline = entry_like("hydrowf/ngiab-prepare", "alice/prepare")
+    pipeline["labels"] = {"hydrowf/hydrofabric-v2.2@1.0.0": "CONUS hydrofabric"}
+    assert post(client, pipeline).status_code == 201
+    stored = client.get("/entries/alice/prepare/9.9.9", headers=bearer(ALICE)).json()
+    assert stored["labels"] == {"hydrowf/hydrofabric-v2.2@1.0.0": "CONUS hydrofabric"}
+    pipeline["labels"] = {"hydrowf/hydrofabric-v2.2@9.9.9": "not what it reads"}
+    assert post(client, {**pipeline, "version": "9.9.10"}).status_code == 422
+
+
 def test_a_public_entry_never_depends_on_a_private_one(client):
     assert post(client, entry_like(TOOL, "alice/run", visibility="owner"), groups=AUTHOR).status_code == 201
     pipeline = with_tool(entry_like(PIPELINE, "alice/public-sim", visibility="public"), "alice/run", "9.9.9")
