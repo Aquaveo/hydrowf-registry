@@ -575,6 +575,15 @@ def test_produced_by_comes_only_from_hydrowf_ogc(client, service, azp, status):
     assert response.status_code == status, response.text
 
 
+def test_a_kept_outputs_produced_by_keeps_the_configs_its_run_used(client):
+    headers = {**bearer(ALICE), "X-Hydrowf-Service-Token": bearer_with_roles(["produced-by-writer"])}
+    used = [{"id": "alice/my-lstm", "version": "0.1.0"}]
+    entry = {**kept(), "produced_by": {**PRODUCED, "configs": used}}
+    assert client.post("/entries", json=entry, headers=headers).status_code == 201
+    stored = client.get("/entries/alice/run/1.0.0", headers=bearer(ALICE)).json()
+    assert stored["produced_by"]["configs"] == used
+
+
 def test_a_bad_service_token_is_401(client):
     headers = {**bearer(ALICE), "X-Hydrowf-Service-Token": "abc"}
     assert client.post("/entries", json=kept(), headers=headers).status_code == 401
