@@ -725,6 +725,20 @@ def test_a_config_that_breaks_its_schema_is_refused(client):
     assert "metrics/0: 'rmse' is not one of ['kge', 'nse']" in response.json()["detail"][0]["msg"]
 
 
+@pytest.mark.parametrize("service, status", [(None, 403), (["produced-by-writer"], 201)],
+                         ids=["user-only", "service"])
+def test_a_config_saved_from_a_job_output_comes_only_from_hydrowf_ogc(client, service, status):
+    post(client, EVAL)
+    headers = bearer(ALICE)
+    if service is not None:
+        headers["X-Hydrowf-Service-Token"] = bearer_with_roles(service)
+    response = client.post("/entries", json={**QUICK, "produced_by": PRODUCED}, headers=headers)
+    assert response.status_code == status, response.text
+    if status == 201:
+        stored = client.get("/entries/alice/quick/0.1.0", headers=bearer(ALICE)).json()
+        assert {k: v for k, v in stored["produced_by"].items() if v is not None} == PRODUCED
+
+
 def test_a_schema_in_someone_elses_namespace_is_403(client):
     assert post(client, {**EVAL, "id": "bob/eval"}).status_code == 403
     assert post(client, {**EVAL, "id": "hydrowf/eval"}).status_code == 403     # the platform's: tool-authors
