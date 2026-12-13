@@ -21,11 +21,12 @@ to anonymous. The entry's `owner` is always the token's `sub`. An entry id is <n
 `preferred_username` is the user's own namespace, their top-level groups are theirs too, and `hydrowf` is the
 platform's (tool-authors).
 
-A data source with `produced_by` (a job's output, kept) is published by hydrowf-ogc for the user: next to the
-user's token it sends its own in X-Hydrowf-Service-Token, a token for the same issuer and audience, issued
-to hydrowf-ogc's client (`azp`: HYDROWF_OGC_CLIENT_ID), whose realm roles include `produced-by-writer` (its
-Keycloak service account's). Without HYDROWF_OGC_CLIENT_ID no request may set it. `produced_by` names the job
-step that wrote the bytes, and memoization will trust it, so a user's token alone can't set it.
+A data source or config with `produced_by` (a job's output, kept or saved as a config) is published by
+hydrowf-ogc for the user: next to the user's token it sends its own in X-Hydrowf-Service-Token, a token for
+the same issuer and audience, issued to hydrowf-ogc's client (`azp`: HYDROWF_OGC_CLIENT_ID), whose realm
+roles include `produced-by-writer` (its Keycloak service account's). Without HYDROWF_OGC_CLIENT_ID no request
+may set it. `produced_by` names the job step that wrote the bytes (or the file a config was read from), and
+memoization will trust a data source's, so a user's token alone can't set it.
 
 A request body is at most MAX_BODY bytes, counted as it streams in (BodyLimit), whatever its headers say.
 Every 422 has FastAPI's shape: {"detail": [{"loc": [...], "msg": "...", "type": "..."}]}.
@@ -41,7 +42,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
-from hydrowf_core.models import DataSource, Entry
+from hydrowf_core.models import Entry
 from hydrowf_core.models.entries import NAME, NAMESPACE, SemVer
 
 from hydrowf_registry.db import engine_from_env
@@ -203,7 +204,7 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
         yours, or hydrowf (the platform's, for tool-authors)."""
         if problem := publish_problem(entry, who):
             raise HTTPException(403, problem)
-        if isinstance(entry, DataSource) and entry.produced_by is not None and not service:
+        if getattr(entry, "produced_by", None) is not None and not service:
             raise HTTPException(403, "produced_by is set by hydrowf-ogc when it publishes a job's output")
         if problem := catalog_problem(entry):
             raise unprocessable([problem])
