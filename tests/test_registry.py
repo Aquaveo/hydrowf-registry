@@ -826,3 +826,22 @@ def test_the_seed_puts_schemas_and_configs_before_the_tools_that_name_them(store
 def test_the_isolated_check_finds_what_check_finds():
     schema, config = ENTRY.validate_python(EVAL), ENTRY.validate_python({**QUICK, "value": {"metrics": [1]}})
     assert isolate.new_problems([schema], config) == check([schema, config])
+
+
+DATATYPE_ON_EVAL = {"kind": "datatype", "id": "alice/eval-file", "version": "1.0.0", "title": "evaluation file",
+                    "storage": {"driver": "stac", "format": "other"}, "config_schema": EVAL_REF}
+
+
+def test_a_datatype_names_a_schema_it_may_use(client):
+    unknown = post(client, DATATYPE_ON_EVAL)
+    assert unknown.status_code == 422 and "is not a registered schema" in unknown.json()["detail"][0]["msg"]
+    post(client, EVAL)
+    assert post(client, DATATYPE_ON_EVAL).status_code == 201
+
+
+def test_the_seed_puts_a_schema_before_the_datatype_that_names_it(store):
+    schema = {**EVAL, "id": "hydrowf/eval"}
+    on_eval = {"id": "hydrowf/eval", "version": "1.0.0"}
+    datatype = {**DATATYPE_ON_EVAL, "id": "hydrowf/eval-file", "config_schema": on_eval}
+    added, _ = seed(store, ENTRIES.validate_python([datatype, schema]))
+    assert added == ["hydrowf/eval@1.0.0", "hydrowf/eval-file@1.0.0"]

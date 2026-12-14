@@ -46,7 +46,8 @@ def migrate(engine: Engine) -> None:
 
 
 def order(entry: Entry) -> int:
-    for rank, kind in enumerate((DataType, DataSource, ConfigSchema, ConfigEntry, Tool)):
+    # a schema first: a datatype or a tool names one, and a config follows one
+    for rank, kind in enumerate((ConfigSchema, DataType, DataSource, ConfigEntry, Tool)):
         if isinstance(entry, kind):
             return rank
     return 5                                   # a pipeline

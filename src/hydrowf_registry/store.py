@@ -46,7 +46,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Connection, Engine, insert, or_, select, tuple_, update
 from sqlalchemy.exc import DataError, IntegrityError
 
-from hydrowf_core.models import Config, ConfigInput, DataSource, DataInput, Entry, Pipeline, Tool
+from hydrowf_core.models import Config, ConfigInput, DataInput, DataSource, DataType, Entry, Pipeline, Tool
 from hydrowf_core.models.entries import NAMESPACE, RESERVED_NAMESPACES, Visibility, namespace_of
 from hydrowf_core.registry import check
 
@@ -175,6 +175,8 @@ def references(entry: Entry) -> tuple[set[tuple[str, str]], set[str]]:
         keys = {ref.key() for param in entry.inputs for ref in param.schemas}
     elif isinstance(entry, (DataSource, Config)):
         keys.add(entry.type.key())
+    elif isinstance(entry, DataType) and entry.config_schema is not None:      # the schema its files hold
+        keys.add(entry.config_schema.key())
     elif isinstance(entry, Pipeline):
         keys = {ref.key() for param in entry.inputs for ref in param.schemas}      # config inputs
         for step in entry.steps:
