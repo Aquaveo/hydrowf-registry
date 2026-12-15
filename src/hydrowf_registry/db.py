@@ -5,7 +5,7 @@ row per version).
 
 SQLite for local development, Postgres on a cluster (DATABASE_URL=postgresql+psycopg://...). The
 schema is created and changed by Alembic (migrations/, `alembic upgrade head`); `create_schema` is for
-tests only. Rows are never updated, except to withdraw a data version (withdrawn_at): an entry version is
+tests only. Rows are never updated, except to withdraw a version (withdrawn_at): an entry version is
 immutable, and so is whose a namespace is.
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ entries = Table(
     Column("visibility", String(16), nullable=False),    # owner, group, public
     Column("created_at", DateTime(timezone=True), nullable=False, default=now),
     Column("body", JSON, nullable=False),                # the entry, as hydrowf_core.models dumps it
-    # when its owner withdrew it (data only): left out of listings and new references, its body kept
+    # when its owner withdrew it: left out of listings and new references, its body kept
     Column("withdrawn_at", DateTime(timezone=True)),
 )
 

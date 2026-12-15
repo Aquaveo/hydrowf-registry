@@ -11,8 +11,9 @@
                                             withdrawn one answers with a Withdrawn-At header, its body as stored
     POST   /entries                         publish one entry version (a bearer token; publish_problem and the
                                             namespace's owners decide, see hydrowf_registry.store)
-    DELETE /entries/{ns}/{name}/{version}   withdraw a data version (the namespace's owners, who may also publish
-                                            where its bytes are)
+    DELETE /entries/{ns}/{name}/{version}   withdraw a version (the namespace's owners, as far as they may publish
+                                            it: a tool needs tool-authors, data where its bytes are; any kind but data
+                                            once nothing current uses it)
     GET    /healthz                         200 once the app is up
 
 Bearer tokens are Keycloak access tokens (hydrowf_core.auth: HYDROWF_OIDC_ISSUER, HYDROWF_OIDC_AUDIENCE),
@@ -186,7 +187,7 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
     @app.delete("/entries/{ns}/{name}/{version}", status_code=204)
     def withdraw_entry(ns: Namespace, name: Name, version: SemVer,
                        who: Annotated[Publisher, Depends(signed_in)]) -> None:
-        """Withdraw a data version: left out of listings and new references, its body kept for past runs."""
+        """Withdraw a version: left out of listings and new references, its body kept for past runs."""
         try:
             store.withdraw(f"{ns}/{name}", version, who)
         except NotFound as err:

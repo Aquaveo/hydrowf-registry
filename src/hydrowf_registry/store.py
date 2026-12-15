@@ -4,7 +4,7 @@
     store.visible(caller_sub)                         # the entries (as stored JSON) a caller may see
     store.get("hydrowf/ngiab-run", "2.1.0", caller_sub)   # Stored(body, withdrawn_at), or None
     store.add(entry, Publisher(sub, groups, username))     # the stored entry, or an error below
-    store.withdraw("alice/my-run", "1.0.0", publisher)    # a data version: its namespace's owners, who may publish
+    store.withdraw("alice/my-run", "1.0.0", publisher)    # any version: its namespace's owners, once unused
 
 Visibility: a caller sees public entries and their own. `group` counts as `owner` until groups can share.
 Someone else's private entry reads as missing, the same as one that doesn't exist. Reads return the
@@ -27,12 +27,13 @@ among them, checking runs someone's JSON Schema: it runs in a separate process w
 most two at once (hydrowf_registry.isolate), between two short database transactions, so a slow check holds no
 connection or lock.
 
-Schemas and configs (design hydrowf-core configs.md 7): anyone may publish them, in a namespace of theirs; they
-can't be withdrawn (pipelines and memo keys name them, and they hold no bytes anyone pays to keep).
+Schemas and configs (design hydrowf-core configs.md 7): anyone may publish them, in a namespace of theirs.
 
-Withdrawn: the owners of a data source's namespace may withdraw a version, if they may also publish where its
-bytes are (publish_problem: never another user's users/<sub>/). It is left out of listings and of what
-new entries may reference; reading it by id and version still answers, with when it was withdrawn.
+Withdrawn: the owners of a namespace may withdraw any version in it; a data source's only if they may also publish
+where its bytes are (publish_problem: never another user's users/<sub>/), any other kind only once no entry
+nobody withdrew references it (a pipeline before its tools and configs, a config before its schema). It is left
+out of listings and of what new entries may reference; reading it by id and version still answers, with when it
+was withdrawn, so past jobs and memo keys that name it still resolve.
 """
 from __future__ import annotations
 
@@ -116,7 +117,7 @@ def catalog_problem(entry: Entry) -> str | None:
 
 class Stored(NamedTuple):
     body: dict                            # the entry as published
-    withdrawn_at: datetime | None         # when its owner withdrew it (data only)
+    withdrawn_at: datetime | None         # when its owner withdrew it
 
 
 class Duplicate(Exception):
@@ -228,29 +229,64 @@ class Store:
         return Stored(row.body, withdrawn)
 
     def withdraw(self, id: str, version: str, by: Publisher) -> None:
-        """Withdraw a data version: its namespace's owners only, and only one who may publish where its bytes are
-        (publish_problem: a group member can't withdraw a version stored under another user's users/<sub>/,
-        whose bytes hydrowf-ogc then deletes). NotFound for an entry they can't see, NotAllowed for anyone else
-        who can, Invalid for an entry that isn't data. Withdrawing it again changes nothing. A pipeline
-        published while this commits may still name the version; running it is refused (hydrowf-ogc)."""
+        """Withdraw an entry version: its namespace's owners only, as far as they may publish it (publish_problem:
+        a tool needs tool-authors; a group member can't withdraw data stored under another user's users/<sub>/,
+        whose bytes hydrowf-ogc then deletes). Any other kind than data is Invalid while an entry nobody withdrew
+        still references it (_users): a pipeline goes before its tools and configs, a config before its schema.
+        NotFound for an entry they can't see, NotAllowed for anyone else who can. Withdrawing it again changes
+        nothing. An entry published while this commits may still name the version, and two owners withdrawing
+        a datatype's last two versions at once may both pass; running a pipeline that names withdrawn data is
+        refused (hydrowf-ogc)."""
         with self.engine.begin() as conn:
-            row = conn.execute(select(entries.c.kind, entries.c.body, entries.c.owner.label("published_by"))
+            row = conn.execute(select(entries.c.kind, entries.c.body, entries.c.owner.label("published_by"),
+                                      entries.c.withdrawn_at)
                                .where(entries.c.id == id, entries.c.version == version,
                                       self._visible_to(by.sub))).first()
             if row is None:
                 raise NotFound(f"no entry {id}@{version}")
             if self._namespace_problem(conn, namespace_of(id), by, record=False):
                 raise NotAllowed(f"{namespace_of(id)}/ is someone else's; only its owners withdraw its versions")
-            if row.kind != "data":
-                raise Invalid([f"{id} is a {row.kind} entry; only data versions are withdrawn"])
             try:
                 problem = publish_problem(ENTRY.validate_python(row.body), by)
             except ValidationError:                 # stored by an older core: its owner alone
                 problem = None if row.published_by == by.sub else "this version was published by someone else"
             if problem:
                 raise NotAllowed(f"you may not withdraw {id}@{version}: {problem}")
+            if row.withdrawn_at is not None:
+                return
+            if row.kind != "data" and (users := self._users(conn, id, version, by.sub)):
+                raise Invalid([f"{id}@{version} is still used by {', '.join(users)}: withdraw those first"])
             conn.execute(update(entries).where(entries.c.id == id, entries.c.version == version,
                                                entries.c.withdrawn_at.is_(None)).values(withdrawn_at=now()))
+
+    @staticmethod
+    def _users(conn: Connection, id: str, version: str, sub: str) -> list[str]:
+        """The entries nobody withdrew that reference id@version, named for `sub` when they are theirs or public,
+        counted otherwise. A datatype is referenced by id: its version is used by an entry only while no other
+        version nobody withdrew is one that entry may use (public, or for a private entry also its owner's, as
+        _load finds them)."""
+        live = entries.c.withdrawn_at.is_(None)
+        others = conn.execute(select(entries.c.owner, entries.c.visibility).where(
+            entries.c.id == id, entries.c.version != version, live)).all()
+        public = Visibility.PUBLIC.value
+
+        def left_for(row) -> bool:
+            return any(o.visibility == public or (row.visibility != public and o.owner == row.owner) for o in others)
+
+        named, hidden = [], 0
+        # shortcut: reads every live entry per withdrawal; index references if the registry grows past thousands
+        for row in conn.execute(select(entries.c.id, entries.c.version, entries.c.body, entries.c.owner,
+                                       entries.c.visibility).where(live)):
+            try:
+                keys, datatype_ids = references(ENTRY.validate_python(row.body))
+            except ValidationError:                 # stored by an older core: hydrowf-ogc can't run it either
+                continue
+            if (id, version) in keys or (id in datatype_ids and not left_for(row)):
+                if row.owner == sub or row.visibility == public:
+                    named.append(f"{row.id}@{row.version}")
+                else:
+                    hidden += 1
+        return sorted(named) + ([f"{hidden} entries of others"] if hidden else [])
 
     def _referenced(self, conn: Connection, entry: Entry, sub: str) -> list[Entry]:
         """The entries `entry` references that it may use: public ones for a public entry, else also `sub`'s.
