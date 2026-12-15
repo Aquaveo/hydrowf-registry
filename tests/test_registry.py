@@ -641,7 +641,7 @@ def test_a_withdrawn_version_leaves_listings_and_new_references_but_still_reads(
     assert read.headers["Withdrawn-At"].endswith("+00:00")              # UTC on SQLite and Postgres alike
 
 
-def test_only_a_namespaces_owners_withdraw_and_only_data(client):
+def test_only_a_namespaces_owners_withdraw(client):
     assert post(client, hosted("alice/gpkg", ALICE_FILE, visibility="public")).status_code == 201
     assert client.delete("/entries/alice/gpkg/1.0.0", headers=bearer(BOB)).status_code == 403
     private = hosted("alice/private", f"users/{ALICE}/data/alice/private/1.0.0/s1/x")
@@ -650,7 +650,12 @@ def test_only_a_namespaces_owners_withdraw_and_only_data(client):
     assert client.delete("/entries/alice/gpkg/1.0.0").status_code == 401
     tool = shipped(TOOL)
     response = client.delete(f"/entries/{TOOL}/{tool['version']}", headers=bearer(BOB, AUTHOR))
-    assert response.status_code == 422 and "only data versions are withdrawn" in response.text
+    assert response.status_code == 422 and "is still used by" in response.text and PIPELINE in response.text
+
+
+def test_a_datatypes_last_version_is_kept_while_tools_name_it(client):
+    response = client.delete("/entries/hydrowf/ngen-run/1.0.0", headers=bearer(BOB, AUTHOR))
+    assert response.status_code == 422 and f"{TOOL}@" in response.json()["detail"][0]["msg"]
 
 
 def test_a_group_member_cant_withdraw_what_another_member_stored(client):
@@ -775,11 +780,72 @@ def test_a_pipeline_loads_the_configs_it_names(client):
     assert response.status_code == 422 and "alice/quick@9.0.0" in response.json()["detail"][0]["msg"]
 
 
-def test_a_config_is_not_withdrawn(client):
+def test_an_entry_is_withdrawn_once_nothing_current_uses_it(client):
     post(client, EVAL)
     post(client, QUICK)
-    response = client.delete("/entries/alice/quick/0.1.0", headers=bearer())
-    assert response.status_code == 422 and "only data versions" in response.json()["detail"][0]["msg"]
+    tool = {"kind": "tool", "id": "alice/evaluate", "version": "0.1.0", "title": "evaluate", "image": "busybox:1.36",
+            "args": ["{settings}"], "inputs": [{"name": "settings", "type": "config", "schemas": [EVAL_REF]}]}
+    assert post(client, tool, groups=AUTHOR).status_code == 201
+    pipeline = {"kind": "pipeline", "id": "alice/eval-run", "version": "0.1.0", "title": "run", "inputs": [],
+                "steps": [{"name": "s", "tool": {"id": "alice/evaluate", "version": "0.1.0"},
+                           "inputs": {"settings": {"config": {"id": "alice/quick", "version": "0.1.0"}}}}]}
+    assert post(client, pipeline).status_code == 201
+
+    def withdraw(path, groups=None):
+        response = client.delete(f"/entries/{path}", headers=bearer(ALICE, groups))
+        return response.status_code, response.json()["detail"][0]["msg"] if response.status_code == 422 else ""
+
+    assert withdraw("alice/eval/1.0.0") == (422, "alice/eval@1.0.0 is still used by alice/evaluate@0.1.0, "
+                                                 "alice/quick@0.1.0: withdraw those first")
+    assert withdraw("alice/quick/0.1.0") == (422, "alice/quick@0.1.0 is still used by alice/eval-run@0.1.0: "
+                                                  "withdraw those first")
+    assert withdraw("alice/evaluate/0.1.0", AUTHOR)[0] == 422                    # the pipeline still names it
+    assert [withdraw(p)[0] for p in ("alice/eval-run/0.1.0", "alice/quick/0.1.0")] == [204, 204]
+    assert withdraw("alice/evaluate/0.1.0")[0] == 403                     # as for publishing: tool authors only
+    assert [withdraw("alice/evaluate/0.1.0", AUTHOR)[0], withdraw("alice/eval/1.0.0")[0]] == [204, 204]
+    assert not {"alice/eval", "alice/quick", "alice/evaluate", "alice/eval-run"} & {
+        x["id"] for x in client.get("/entries", headers=bearer()).json()}
+    assert client.get("/entries/alice/quick/0.1.0", headers=bearer()).headers["Withdrawn-At"]   # past runs read it
+
+
+def test_a_datatype_version_goes_once_a_version_its_tools_may_use_is_left(client):
+    def datatype(version, visibility):
+        return post(client, entry_like(DATATYPE, "alice/x", version, visibility=visibility), groups=AUTHOR)
+
+    assert [datatype("1.0.0", "public").status_code, datatype("1.1.0", "owner").status_code] == [201, 201]
+    tool = {"kind": "tool", "id": "alice/t", "version": "0.1.0", "title": "t", "image": "busybox:1.36",
+            "args": ["{folder}"], "inputs": [{"name": "folder", "type": "directory", "data": "alice/x"}],
+            "visibility": "public"}
+    assert post(client, tool, groups=AUTHOR).status_code == 201
+    first = client.delete("/entries/alice/x/1.0.0", headers=bearer(ALICE, AUTHOR))
+    assert first.status_code == 422 and "alice/t@0.1.0" in first.text   # 1.1.0 is alice's: no public tool may use it
+    assert client.delete("/entries/alice/x/1.1.0", headers=bearer(ALICE, AUTHOR)).status_code == 204
+    assert datatype("1.2.0", "public").status_code == 201
+    assert client.delete("/entries/alice/x/1.0.0", headers=bearer(ALICE, AUTHOR)).status_code == 204
+
+
+def test_withdrawing_again_changes_nothing_even_once_something_names_it(client, engine):
+    post(client, EVAL)
+    post(client, QUICK)
+    tool = {"kind": "tool", "id": "alice/evaluate", "version": "0.1.0", "title": "evaluate", "image": "busybox:1.36",
+            "args": ["{settings}"], "inputs": [{"name": "settings", "type": "config", "schemas": [EVAL_REF]}]}
+    assert post(client, tool, groups=AUTHOR).status_code == 201
+    pipeline = {"kind": "pipeline", "id": "alice/eval-run", "version": "0.1.0", "title": "run", "inputs": [],
+                "steps": [{"name": "s", "tool": {"id": "alice/evaluate", "version": "0.1.0"},
+                           "inputs": {"settings": {"config": {"id": "alice/quick", "version": "0.1.0"}}}}]}
+    assert post(client, pipeline).status_code == 201
+    with engine.begin() as conn:            # as the publish race leaves it: withdrawn while a pipeline names it
+        conn.execute(text("UPDATE entries SET withdrawn_at = CURRENT_TIMESTAMP WHERE id = 'alice/quick'"))
+    assert client.delete("/entries/alice/quick/0.1.0", headers=bearer()).status_code == 204
+
+
+def test_another_users_private_entry_blocks_a_withdrawal_without_being_named(client):
+    post(client, {**EVAL, "visibility": "public"})
+    bobs = {**QUICK, "id": "bob/quick"}
+    assert post(client, bobs, BOB).status_code == 201
+    response = client.delete("/entries/alice/eval/1.0.0", headers=bearer())
+    message = response.json()["detail"][0]["msg"]
+    assert response.status_code == 422 and "1 entries of others" in message and "bob/" not in message
 
 
 def test_checking_a_config_past_its_time_is_refused(client, monkeypatch):

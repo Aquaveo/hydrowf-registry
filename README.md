@@ -20,7 +20,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 | `GET /entries/{ns}/{name}` | anyone | That entry's versions, oldest first, not withdrawn |
 | `GET /entries/{ns}/{name}/{version}` | anyone | One entry; a withdrawn one with a `Withdrawn-At` header |
 | `POST /entries` | a bearer token | Publishes one entry version (201, `Location`) |
-| `DELETE /entries/{ns}/{name}/{version}` | the namespace's owners | Withdraws a data version (204) |
+| `DELETE /entries/{ns}/{name}/{version}` | the namespace's owners (a tool: tool-authors too) | Withdraws a version (204) |
 | `GET /docs`, `GET /openapi.json` | anyone | The API, with the entry schemas |
 
 - **Visibility.** A caller sees public entries and their own. Someone else's private entry is 404, the
@@ -45,9 +45,11 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
   period it covers; a static dataset gives its release as both): `422` otherwise. hydrowf-ogc fills `extent`
   from the data's manifest when it publishes an upload or a kept output. Private data and Iceberg tables
   aren't checked. Checked at publish only: seeding and stored versions are as they were.
-- **Withdrawing.** The owners of a data source's id may withdraw a version (`DELETE`). It leaves listings
+- **Withdrawing.** The owners of a namespace may withdraw a version in it (`DELETE`). It leaves listings
   and what new entries may reference; reading it by id and version still answers, with `Withdrawn-At`, its
-  body as published, so past runs still read what it was. Tools, datatypes and pipelines aren't withdrawn.
+  body as published, so past runs still read what it was. A data version is withdrawn even while pipelines
+  name it (running them is then refused); any other kind only once nothing that isn't withdrawn references
+  it, so a pipeline goes before its tools and configs, a config before its schema (422 names what's left).
 
 - **Ids are `<namespace>/<name>`, and the namespace is the owner** (hydrowf-core
   `docs/design/namespaces.md`):
@@ -146,8 +148,15 @@ uv run pytest
 
 ## Known gaps
 
-- **No deprecating** an entry version (data versions can be withdrawn), and a namespace is reassigned only by
+- **No deprecating** an entry version (versions can be withdrawn), and a namespace is reassigned only by
   hand, in SQL (above).
+- **Anyone can keep a public entry from being withdrawn** by referencing it from an entry of their own: its owner
+  is told only how many entries of others still use it, with no way to reach them, and there is no override.
+- **Some references don't hold an entry**: a pipeline's input datatype choices and step formats name datatypes
+  that a withdrawal doesn't check (a tool naming the same datatype usually does). Withdrawing a datatype's newest
+  version makes every tool that names it use the newest one left.
+- **Withdrawing is racy at the edges**: an entry published while a withdrawal commits may still name it, and two
+  owners withdrawing a datatype's last two versions at once may both pass.
 - **Namespaces are first come, first served** for usernames: reserve every publishing group's namespace when
   seeding (`--group`), so a same-named user can't take it first.
 - **No per-user quota** on how many entries one caller publishes.
