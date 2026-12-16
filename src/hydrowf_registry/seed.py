@@ -1,4 +1,4 @@
-"""Load an entries.yaml (e.g. hydrowf-ogc's registry/entries.yaml) into the registry, as the platform's.
+"""Load an entries.yaml (e.g. one of hydrowf-tools' dev seed files) into the registry, as the platform's.
 
     python -m hydrowf_registry.seed entries.yaml [--group ciroh --group usu-hydrology ...]
 

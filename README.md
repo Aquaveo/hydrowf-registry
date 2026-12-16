@@ -99,7 +99,9 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 ```bash
 uv sync
 uv run alembic upgrade head                                   # SQLite: ./registry.db
-uv run python -m hydrowf_registry.seed ../hydrowf-ogc/registry/entries.yaml --group usu-hydrology
+for group in evaluation fim nextgen; do                      # hydrowf-tools' dev seed, in this order
+  uv run python -m hydrowf_registry.seed ../hydrowf-tools/$group/entries.yaml --group usu-hydrology
+done
 HYDROWF_OIDC_ISSUER=http://localhost:8080/realms/hydrowf HYDROWF_OIDC_AUDIENCE=hydrowf-api \
   uv run uvicorn --factory hydrowf_registry.app:app_from_env --port 8002
 ```
@@ -118,8 +120,11 @@ docker run --rm -p 8002:8000 -v registry-data:/data --env-file registry.env hydr
 | `HYDROWF_OGC_CLIENT_ID` | hydrowf-ogc's Keycloak client: the `azp` its service token must have to set `produced_by`. Without it, no request may |
 | `FORWARDED_ALLOW_IPS` | The ingress addresses whose `X-Forwarded-*` headers uvicorn trusts |
 
-The seed brings the database to the latest schema first (Alembic), then publishes an `entries.yaml` as the
-platform's: public, owner `hydrowf`, ids owned by the `tool-authors` group; datatypes first, then data,
+The seed is for a dev registry: in production, the registry is the source of truth and entries are published to it
+(SDK, studio). The registry knows no model; the entries a dev registry starts with are in
+[hydrowf-tools](https://github.com/Aquaveo/hydrowf-tools) (`<group>/entries.yaml`, seeded in the order its README
+gives, since a group uses the ones before it). The seed brings the database to the latest schema first (Alembic), then
+publishes an `entries.yaml` as the platform's: public, owner `hydrowf`, ids owned by the `tool-authors` group; datatypes first, then data,
 tools and pipelines. Seeding again skips what is stored; a stored version whose content differs is an error.
 
 ## Keycloak
