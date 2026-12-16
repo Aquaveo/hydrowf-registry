@@ -2,7 +2,7 @@
 
     store = Store(engine)
     store.visible(caller_sub)                         # the entries (as stored JSON) a caller may see
-    store.get("hydrowf/ngiab-run", "2.1.0", caller_sub)   # Stored(body, withdrawn_at), or None
+    store.get("example/run", "2.1.0", caller_sub)         # Stored(body, withdrawn_at), or None
     store.add(entry, Publisher(sub, groups, username))     # the stored entry, or an error below
     store.withdraw("alice/my-run", "1.0.0", publisher)    # any version: its namespace's owners, once unused
 
