@@ -730,6 +730,14 @@ def test_a_config_that_breaks_its_schema_is_refused(client):
     assert "metrics/0: 'rmse' is not one of ['kge', 'nse']" in response.json()["detail"][0]["msg"]
 
 
+def test_a_schema_whose_graph_hint_names_no_property_is_refused(client):
+    """hydrowf-core graph-hint.md: the studio draws x-hydrowf-graph, so the registry checks it on publish."""
+    hint = {"nodes": "/metrics", "edges": "/links"}
+    response = post(client, {**EVAL, "json_schema": {**EVAL["json_schema"], "x-hydrowf-graph": hint}})
+    assert response.status_code == 422
+    assert "x-hydrowf-graph edges: /links is not an array or object property" in response.text
+
+
 @pytest.mark.parametrize("service, status", [(None, 403), (["produced-by-writer"], 201)],
                          ids=["user-only", "service"])
 def test_a_config_saved_from_a_job_output_comes_only_from_hydrowf_ogc(client, service, status):
