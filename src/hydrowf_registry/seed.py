@@ -12,8 +12,9 @@ the API.
 
 Datatypes go first, then data, schemas, configs, tools and pipelines, since each is checked against what is
 already stored.
-Seeding again is safe: a version stored with the same content is skipped; one stored with different
-content is an error (versions are immutable: bump the version in the file instead).
+Seeding again is safe: a version stored with the same content is skipped, whatever its labels (edited in place,
+hydrowf-core labels.md: the stored ones stay); one stored with different content is an error (versions are
+immutable: bump the version in the file instead).
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from hydrowf_core.models import Config as ConfigEntry      # Config is alembic's
 from hydrowf_core.models.entries import Visibility
 
 from hydrowf_registry.db import engine_from_env
-from hydrowf_registry.store import ENTRY, Duplicate, NotAllowed, Publisher, Store, Stored
+from hydrowf_registry.store import ENTRY, LABELS, Duplicate, NotAllowed, Publisher, Store, Stored
 
 PLATFORM = Publisher("hydrowf", frozenset({"tool-authors"}))    # not a Keycloak user: the platform itself
 
@@ -55,13 +56,15 @@ def order(entry: Entry) -> int:
 
 def same(stored: Stored | None, entry: Entry) -> bool:
     """Whether a stored entry is `entry`, as the current core reads both: a field a newer core added with a
-    default doesn't make an unchanged entry look changed."""
+    default doesn't make an unchanged entry look changed. Labels are left out: their owners edit them in place
+    (Store.edit), and the stored ones are kept."""
     if stored is None:
         return False
     try:
-        return ENTRY.validate_python(stored.body) == entry
+        model = ENTRY.validate_python(stored.body)
     except ValueError:                     # stored by a core whose models no longer read it
         return False
+    return model == entry.model_copy(update={name: getattr(model, name) for name in LABELS})
 
 
 def seed(store: Store, entries: list[Entry]) -> tuple[list[str], list[str]]:

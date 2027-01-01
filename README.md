@@ -21,6 +21,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 | `GET /entries/{ns}/{name}/{version}` | anyone | One entry; a withdrawn one with a `Withdrawn-At` header |
 | `POST /entries` | a bearer token | Publishes one entry version (201, `Location`) |
 | `DELETE /entries/{ns}/{name}/{version}` | the namespace's owners (a tool: tool-authors too) | Withdraws a version (204) |
+| `PATCH /entries/{ns}/{name}` | the namespace's owners (a tool: tool-authors too) | Edits title, description and tags of every version they see; the versions (200) |
 | `GET /docs`, `GET /openapi.json` | anyone | The API, with the entry schemas |
 
 - **Visibility.** A caller sees public entries and their own. Someone else's private entry is 404, the
@@ -50,6 +51,11 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
   body as published, so past runs still read what it was. A data version is withdrawn even while pipelines
   name it (running them is then refused); any other kind only once nothing that isn't withdrawn references
   it, so a pipeline goes before its tools and configs, a config before its schema (422 names what's left).
+- **Editing labels** (hydrowf-core `docs/design/labels.md`). A version is immutable except its labels: title,
+  description and tags, which nothing a run reads. `PATCH` with `{"set": {"title": "Basin"}, "was": {"title":
+  "Basn"}}` sets them on every version of the entry the caller sees and nobody withdrew; `was` is what the
+  caller saw, and `409` means the newest version's labels changed since. Core's limits apply (`422`). Each
+  version that changed gets a row in `entry_edits` (who, when, before, after); nothing reads it over HTTP yet.
 
 - **Ids are `<namespace>/<name>`, and the namespace is the owner** (hydrowf-core
   `docs/design/namespaces.md`):
@@ -81,7 +87,7 @@ client ──HTTPS + Bearer JWT──▶ uvicorn (FastAPI) ──▶ Store ─�
 - **An id's kind is fixed** by its first version: a tool stays a tool, a datatype stays a datatype (422).
 - **Versions are immutable.** Publishing an existing `id@version` is 409 for the namespace's owners; anyone
   else gets the 403 above first, so nobody can probe which versions of a private id exist. A change is a new
-  version, of at most 32 characters.
+  version, of at most 32 characters. The labels are the exception: they are edited in place (`PATCH`, below).
 - **Checks.** The models validate an entry (422), then `registry.check` runs it against the entries it
   references (a tool's datatypes, a data source's datatype, a pipeline's tools, data and the datatypes they
   carry), found among those its publisher can see, not withdrawn;
@@ -125,7 +131,8 @@ The seed is for a dev registry: in production, the registry is the source of tru
 [hydrowf-tools](https://github.com/Aquaveo/hydrowf-tools) (`<group>/entries.yaml`, seeded in the order its README
 gives, since a group uses the ones before it). The seed brings the database to the latest schema first (Alembic), then
 publishes an `entries.yaml` as the platform's: public, owner `hydrowf`, ids owned by the `tool-authors` group; datatypes first, then data,
-tools and pipelines. Seeding again skips what is stored; a stored version whose content differs is an error.
+tools and pipelines. Seeding again skips what is stored, whatever its labels: the stored ones stay, so a new title in the file under the
+same version never lands (edit it with `PATCH`); a stored version whose content differs is an error.
 
 ## Keycloak
 

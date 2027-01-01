@@ -5,6 +5,7 @@
     store.get("example/run", "2.1.0", caller_sub)         # Stored(body, withdrawn_at), or None
     store.add(entry, Publisher(sub, groups, username))     # the stored entry, or an error below
     store.withdraw("alice/my-run", "1.0.0", publisher)    # any version: its namespace's owners, once unused
+    store.edit("alice/my-run", {"title": "Basin"}, {"title": "Basn"}, publisher)   # labels, every live version
 
 Visibility: a caller sees public entries and their own. `group` counts as `owner` until groups can share.
 Someone else's private entry reads as missing, the same as one that doesn't exist. Reads return the
@@ -17,7 +18,13 @@ The first publish under a namespace records whose it is (the namespaces table), 
 An id's first version fixes its kind (entry_ids); the kind can't change. NotAllowed otherwise.
 
 Versions are immutable: an existing (id, version) is Duplicate, told only to the namespace's owners (anyone
-else gets NotAllowed first, so private versions can't be probed).
+else gets NotAllowed first, so private versions can't be probed). Their labels are the exception.
+
+Labels (design hydrowf-core labels.md): title, description and tags, which nothing a run reads. The namespace's
+owners may change them in place (a tool's: tool-authors too), on every version of the entry they can see and
+nobody withdrew, given the labels they saw (`was`, compared with the newest version's: Stale when someone
+changed them in between). Only those keys of each stored body change, checked with core's own rules for them,
+so a version an older core stored is relabelled too. Each changed version gets a row in entry_edits.
 
 Checks: the entry is validated against the entries it references (a tool's datatypes and schemas, a data source's
 datatype, a config's schema, a pipeline's tools, data, configs, its config inputs' schemas and the datatypes they
@@ -43,15 +50,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import NamedTuple
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ConfigDict, TypeAdapter, ValidationError, create_model
 from sqlalchemy import Connection, Engine, insert, or_, select, tuple_, update
 from sqlalchemy.exc import DataError, IntegrityError
 
 from hydrowf_core.models import Config, ConfigInput, DataInput, DataSource, DataType, Entry, Pipeline, Tool
-from hydrowf_core.models.entries import NAMESPACE, RESERVED_NAMESPACES, Visibility, namespace_of
+from hydrowf_core.models.entries import NAMESPACE, RESERVED_NAMESPACES, EntryBase, Visibility, namespace_of
 from hydrowf_core.registry import check
 
-from hydrowf_registry.db import entry_ids, entries, namespaces, now
+from hydrowf_registry.db import entry_edits, entry_ids, entries, namespaces, now
 from hydrowf_registry.isolate import TooCostly, new_problems
 
 LOGGER = logging.getLogger(__name__)
@@ -59,6 +66,10 @@ ENTRY = TypeAdapter(Entry)
 TOOL_AUTHORS = "tool-authors"             # the Keycloak group that deploys tools and platform data
 PLATFORM_NAMESPACE = "hydrowf"            # the platform's namespace: tool-authors publish under it
 NAMESPACE_RULE = re.compile(NAMESPACE)
+LABELS = ("title", "description", "tags")    # an entry's labels (not a pipeline's `labels` field, its data's names)
+# core's own limits for each (lengths, the tag pattern, no repeats), none required: an edit sets any of them
+Labels = create_model("Labels", __config__=ConfigDict(extra="forbid", strict=True),
+                      **{name: (EntryBase.model_fields[name].rebuild_annotation(), None) for name in LABELS})
 
 
 @dataclass(frozen=True)
@@ -138,6 +149,17 @@ class Invalid(Exception):
     def __init__(self, problems: list[str]):
         super().__init__("; ".join(problems))
         self.problems = problems
+
+
+class Stale(Exception):
+    """The labels an edit says it saw (`was`) aren't the newest version's any more: someone changed them (409)."""
+
+
+def stored_label(body: dict, name: str) -> object:
+    """A stored version's label `name`; core's default when an older core stored the body without it (tags),
+    None for one without a default (title)."""
+    field = EntryBase.model_fields[name]
+    return body[name] if name in body else None if field.is_required() else field.get_default(call_default_factory=True)
 
 
 def platform_tool_problem(entry: Entry) -> str | None:
@@ -258,6 +280,50 @@ class Store:
                 raise Invalid([f"{id}@{version} is still used by {', '.join(users)}: withdraw those first"])
             conn.execute(update(entries).where(entries.c.id == id, entries.c.version == version,
                                                entries.c.withdrawn_at.is_(None)).values(withdrawn_at=now()))
+
+    def edit(self, id: str, changes: dict, was: dict, by: Publisher) -> list[dict]:
+        """Set the labels `changes` (any of LABELS) on every version of `id` that `by` may see and nobody withdrew,
+        given `was`, the same labels as `by` saw them; the versions as `visible` lists them afterwards. Invalid for
+        labels core refuses or `was` without the same keys; NotFound when `by` sees no live version; NotAllowed
+        for another's namespace, or a tool's labels without tool-authors (where data's bytes are doesn't matter:
+        labels carry no read capability); Stale when `was` isn't the newest version's labels. One transaction,
+        the rows locked in version order on Postgres: a second edit waits, then compares with what the first
+        wrote, and a version published meanwhile keeps the labels it was published with. Only those keys of each
+        body change; a version that changes gets an entry_edits row, so an edit that changes nothing writes
+        nothing. shortcut: SQLite (pysqlite) begins the transaction only at the first write, so two edits at
+        the same moment may both pass the `was` check; the later one writes the bodies it read, undoing the
+        first (even a label it didn't set), and logs stale `old` labels. Fine for one developer; a cluster
+        runs Postgres."""
+        try:
+            values = Labels.model_validate(changes).model_dump(mode="json", exclude_unset=True)
+        except ValidationError as err:
+            raise Invalid([f"set.{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in err.errors()]) from err
+        if not values:
+            raise Invalid([f"set: one or more of {', '.join(LABELS)}"])
+        if not isinstance(was, dict) or set(was) != set(values):
+            raise Invalid([f"was: the labels you saw, for the same keys as set ({', '.join(sorted(values))})"])
+        with self.engine.begin() as conn:
+            rows = sorted(conn.execute(select(entries.c.version, entries.c.kind, entries.c.body)
+                                       .where(entries.c.id == id, self._listed(by.sub))
+                                       .order_by(entries.c.version).with_for_update()),     # one lock order
+                          key=lambda row: version_key(row.version))
+            if not rows:
+                raise NotFound(f"no entry {id}")
+            if problem := self._namespace_problem(conn, namespace_of(id), by, record=False):
+                raise NotAllowed(problem)
+            if rows[0].kind == "tool" and TOOL_AUTHORS not in by.groups:     # an id's versions share its kind
+                raise NotAllowed(f"editing a tool's labels needs the {TOOL_AUTHORS} group")
+            if any(stored_label(rows[-1].body, name) != value for name, value in was.items()):    # the newest
+                raise Stale(f"{id}'s labels changed since you read them; read them again")
+            for row in rows:
+                old = {name: stored_label(row.body, name) for name in values}
+                if old == values:
+                    continue
+                conn.execute(update(entries).where(entries.c.id == id, entries.c.version == row.version)
+                             .values(body={**row.body, **values}))
+                conn.execute(insert(entry_edits).values(id=id, version=row.version, edited_by=by.sub,
+                                                        old=old, new=values))
+        return self.visible(by.sub, id=id)
 
     @staticmethod
     def _users(conn: Connection, id: str, version: str, sub: str) -> list[str]:
