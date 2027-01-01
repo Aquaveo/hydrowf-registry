@@ -16,7 +16,7 @@ from alembic.migration import MigrationContext
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
-from sqlalchemy import create_engine, insert, text
+from sqlalchemy import create_engine, insert, select, text
 
 from hydrowf_core.auth import BearerAuth
 from hydrowf_core.models import ENTRIES
@@ -24,9 +24,9 @@ from hydrowf_core.models import ENTRIES
 from hydrowf_core.registry import check
 
 from hydrowf_registry import app as registry_app, isolate
-from hydrowf_registry.db import entry_ids, entries, metadata
+from hydrowf_registry.db import entry_edits, entry_ids, entries, metadata
 from hydrowf_registry.seed import PLATFORM, migrate, seed
-from hydrowf_registry.store import ENTRY, Publisher, Store
+from hydrowf_registry.store import ENTRY, Publisher, Store, stored_label
 
 ENTRIES_FILE = Path(__file__).parent / "fixtures" / "entries.yaml"      # hydrowf-ogc's registry/entries.yaml
 SHIPPED = ENTRIES.validate_python(yaml.safe_load(ENTRIES_FILE.read_text()))
@@ -63,7 +63,7 @@ def engine(tmp_path):
     engine = create_engine(url)
     with engine.begin() as conn:                  # a clean database (matters only on a shared Postgres)
         # children first; legos and lego_ids: a database from before 0004
-        for table in ("entries", "entry_ids", "legos", "lego_ids", "namespaces", "alembic_version"):
+        for table in ("entry_edits", "entries", "entry_ids", "legos", "lego_ids", "namespaces", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
     migrate(engine)
     yield engine
@@ -127,7 +127,8 @@ def test_seeding_again_skips_what_is_there(store, engine):
 
 
 def test_seeding_a_changed_entry_under_the_same_version_fails(store):
-    changed = [entry.model_copy(update={"title": "changed"}) if entry.id == TOOL else entry for entry in SHIPPED]
+    changed = [entry.model_copy(update={"image": "ghcr.io/example/other:9.9.9"}) if entry.id == TOOL else entry
+               for entry in SHIPPED]                # content: its labels may differ (edited in place)
     with pytest.raises(ValueError, match="bump its version"):
         seed(store, changed)
 
@@ -668,6 +669,114 @@ def test_a_group_member_cant_withdraw_what_another_member_stored(client):
                   visibility="public")
     assert post(client, bobs, BOB, USU).status_code == 201
     assert client.delete("/entries/usu-hydrology/gpkg/1.1.0", headers=bearer(BOB, USU)).status_code == 204
+
+
+# ---- labels: edited in place, on every version (hydrowf-core design labels.md)
+
+
+def patch(client, id, set, was, sub=ALICE, groups=None):
+    return client.patch(f"/entries/{id}", json={"set": set, "was": was}, headers=bearer(sub, groups))
+
+
+def edits(engine):
+    with engine.connect() as conn:
+        return [tuple(row) for row in conn.execute(select(
+            entry_edits.c.id, entry_edits.c.version, entry_edits.c.edited_by, entry_edits.c.old, entry_edits.c.new)
+            .order_by(entry_edits.c.n))]
+
+
+def test_an_edit_relabels_every_live_version_and_logs_each_one_it_changed(client, engine):
+    for version in ("1.0.0", "1.1.0", "1.2.0"):
+        entry = hosted("alice/gpkg", f"users/{ALICE}/data/alice/gpkg/{version}/s1/region.gpkg", version,
+                       visibility="public", tags=["old"])
+        assert post(client, entry).status_code == 201
+    assert client.delete("/entries/alice/gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204
+    new = {"title": "Region", "tags": ["basin"]}
+    response = patch(client, "alice/gpkg", new, {"title": "alice/gpkg", "tags": ["old"]})
+    assert response.status_code == 200
+    assert [(x["version"], x["title"], x["tags"]) for x in response.json()] == [
+        ("1.1.0", "Region", ["basin"]), ("1.2.0", "Region", ["basin"])]
+    withdrawn = client.get("/entries/alice/gpkg/1.0.0").json()
+    assert (withdrawn["title"], withdrawn["tags"]) == ("alice/gpkg", ["old"])       # only past runs read it
+    logged = [("alice/gpkg", v, ALICE, {"title": "alice/gpkg", "tags": ["old"]}, new) for v in ("1.1.0", "1.2.0")]
+    assert edits(engine) == logged
+    assert patch(client, "alice/gpkg", new, new).status_code == 200                   # changes nothing: no rows
+    assert edits(engine) == logged
+    assert post(client, hosted("alice/gpkg", f"users/{ALICE}/data/alice/gpkg/1.3.0/s1/region.gpkg", "1.3.0",
+                               visibility="public", title="Basin", tags=["basin"])).status_code == 201
+    assert patch(client, "alice/gpkg", {"title": "Basin"}, {"title": "Basin"}).status_code == 200
+    assert [row[1] for row in edits(engine)[2:]] == ["1.1.0", "1.2.0"]              # 1.3.0 had it already
+
+
+def test_seeding_again_keeps_labels_edited_in_place(store, client):
+    tool = shipped(TOOL)
+    assert patch(client, TOOL, {"title": "Run"}, {"title": tool["title"]}, BOB, AUTHOR).status_code == 200
+    added, skipped = seed(store, SHIPPED)
+    assert added == [] and f"{TOOL}@{tool['version']}" in skipped
+    assert client.get(f"/entries/{TOOL}/{tool['version']}").json()["title"] == "Run"
+
+
+def test_an_edit_changes_only_the_labels_even_in_a_body_an_older_core_stored(client, engine):
+    body = {**hosted("alice/gpkg", ALICE_FILE, visibility="public"), "removed_field": 1}    # and no tags key
+    with engine.begin() as conn:
+        conn.execute(insert(entry_ids).values(id="alice/gpkg", kind="data"))
+        conn.execute(insert(entries).values(id="alice/gpkg", version="1.0.0", kind="data", owner=ALICE,
+                                            visibility="public", body=body))
+    assert patch(client, "alice/gpkg", {"tags": ["basin"]}, {"tags": []}).status_code == 200
+    assert client.get("/entries/alice/gpkg/1.0.0").json() == {**body, "tags": ["basin"]}
+    assert stored_label({}, "title") is None and stored_label({}, "description") == ""     # no default: None
+
+
+def test_a_stale_was_is_409_and_changes_nothing(client, engine):
+    assert post(client, hosted("alice/gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    assert patch(client, "alice/gpkg", {"title": "Region"}, {"title": "alice/gpkg"}).status_code == 200
+    response = patch(client, "alice/gpkg", {"title": "Basin"}, {"title": "alice/gpkg"})    # read before that edit
+    assert response.status_code == 409 and "read them again" in response.text
+    assert client.get("/entries/alice/gpkg/1.0.0").json()["title"] == "Region" and len(edits(engine)) == 1
+
+
+def test_only_a_namespaces_owners_edit_and_a_tools_labels_need_tool_authors(client):
+    assert post(client, hosted("alice/gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    assert post(client, hosted("alice/private", f"users/{ALICE}/data/alice/private/1.0.0/s1/x")).status_code == 201
+    assert post(client, entry_like(TOOL, "alice/run", visibility="public"), groups=AUTHOR).status_code == 201
+    seen = {"title": "alice/gpkg"}
+    assert patch(client, "alice/gpkg", {"title": "Mine"}, seen, BOB).status_code == 403
+    assert patch(client, "alice/private", {"title": "Mine"}, {"title": "alice/private"}, BOB).status_code == 404
+    assert patch(client, "nobody/thing", {"title": "Mine"}, {"title": "thing"}).status_code == 404
+    assert client.patch("/entries/alice/gpkg", json={"set": {"title": "Mine"}, "was": seen}).status_code == 401
+    tool = {"title": shipped(TOOL)["title"]}
+    response = patch(client, "alice/run", {"title": "Run"}, tool)
+    assert response.status_code == 403 and "tool-authors" in response.text
+    assert patch(client, "alice/run", {"title": "Run"}, tool, BOB, AUTHOR).status_code == 403   # not Bob's namespace
+    assert patch(client, "alice/run", {"title": "Run"}, tool, groups=AUTHOR).status_code == 200
+    assert patch(client, TOOL, {"title": "Run"}, tool, BOB, AUTHOR).status_code == 200       # the platform's
+    assert client.delete("/entries/alice/gpkg/1.0.0", headers=bearer(ALICE)).status_code == 204
+    assert patch(client, "alice/gpkg", {"title": "Mine"}, seen).status_code == 404          # every version withdrawn
+
+
+def test_a_group_member_relabels_another_members_upload_but_not_their_private_version(client):
+    public = hosted("usu-hydrology/gpkg", f"users/{ALICE}/data/usu-hydrology/gpkg/1.0.0/s1/region.gpkg",
+                    visibility="public")
+    private = hosted("usu-hydrology/gpkg", f"users/{ALICE}/data/usu-hydrology/gpkg/1.1.0/s1/region.gpkg", "1.1.0")
+    assert post(client, public, ALICE, USU).status_code == 201 and post(client, private, ALICE, USU).status_code == 201
+    response = patch(client, "usu-hydrology/gpkg", {"title": "Region"}, {"title": "usu-hydrology/gpkg"}, BOB, USU)
+    assert response.status_code == 200 and [x["title"] for x in response.json()] == ["Region"]
+    mine = client.get("/entries/usu-hydrology/gpkg", headers=bearer(ALICE, USU)).json()
+    assert [x["title"] for x in mine] == ["Region", "usu-hydrology/gpkg"]          # Bob can't see 1.1.0
+
+
+@pytest.mark.parametrize("set, was", [
+    ({"owner": "me"}, {"owner": ""}),
+    ({"title": "x" * 201}, {"title": "alice/gpkg"}),
+    ({"tags": ["a", "a"]}, {"tags": []}),
+    ({"title": "Region"}, {"title": "alice/gpkg", "tags": []}),
+    ({}, {}),
+], ids=["not-a-label", "title-201", "repeated-tag", "was-other-keys", "nothing"])
+def test_an_edit_core_refuses_is_422_and_changes_nothing(client, engine, set, was):
+    assert post(client, hosted("alice/gpkg", ALICE_FILE, visibility="public")).status_code == 201
+    response = patch(client, "alice/gpkg", set, was)
+    assert response.status_code == 422 and response.json()["detail"][0]["msg"]
+    assert client.get("/entries/alice/gpkg/1.0.0").json()["title"] == "alice/gpkg" and edits(engine) == []
 
 
 # ---- reserving groups' namespaces (seed --group)

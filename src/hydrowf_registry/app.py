@@ -14,6 +14,10 @@
     DELETE /entries/{ns}/{name}/{version}   withdraw a version (the namespace's owners, as far as they may publish
                                             it: a tool needs tool-authors, data where its bytes are; any kind but data
                                             once nothing current uses it)
+    PATCH  /entries/{ns}/{name}             {"set": {labels}, "was": {the same labels, as seen}}: edit title,
+                                            description and tags in place on every version the caller sees and
+                                            nobody withdrew (the namespace's owners; a tool's: tool-authors); the
+                                            versions, as GET lists them; 409 when `was` is out of date
     GET    /healthz                         200 once the app is up
 
 Bearer tokens are Keycloak access tokens (hydrowf_core.auth: HYDROWF_OIDC_ISSUER, HYDROWF_OIDC_AUDIENCE),
@@ -39,6 +43,7 @@ from typing import Annotated, Literal
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -48,8 +53,8 @@ from hydrowf_core.models.entries import NAME, NAMESPACE, SemVer
 
 from hydrowf_registry.db import engine_from_env
 from hydrowf_registry.isolate import Busy
-from hydrowf_registry.store import (Duplicate, Invalid, NotAllowed, NotFound, Publisher, Store, catalog_problem,
-                                    publish_problem)
+from hydrowf_registry.store import (Duplicate, Invalid, Labels, NotAllowed, NotFound, Publisher, Stale, Store,
+                                    catalog_problem, publish_problem)
 
 MAX_BODY = 1024 * 1024                    # bytes; an entry is a few KB
 PRODUCED_BY_WRITER = "produced-by-writer"   # the realm role of hydrowf-ogc's service account
@@ -59,6 +64,15 @@ Name = Annotated[str, Path(pattern=rf"^{NAME}$")]
 # so a stricter hydrowf-core can't break reads); these only describe their shape in /docs.
 ONE_ENTRY = {200: {"model": Entry, "description": "The entry, as published"}}
 ENTRY_LIST = {200: {"model": list[Entry], "description": "Entries, as published"}}
+
+
+class LabelEdit(BaseModel):
+    """PATCH /entries/{ns}/{name}: the labels to set, checked with core's rules, and the same labels as the
+    editor saw them, as stored (compared with the newest version's, never checked: an older core may have
+    stored what today's refuses)."""
+    model_config = ConfigDict(extra="forbid")
+    set: Labels
+    was: dict
 
 
 def roles_from(claims: dict) -> frozenset[str]:
@@ -194,6 +208,21 @@ def create_app(store: Store, bearer: BearerAuth | None, service_client: str | No
             raise HTTPException(404, str(err)) from err
         except NotAllowed as err:
             raise HTTPException(403, str(err)) from err
+        except Invalid as err:
+            raise unprocessable(err.problems) from err
+
+    @app.patch("/entries/{ns}/{name}", responses=ENTRY_LIST)
+    def edit_labels(ns: Namespace, name: Name, edit: Annotated[LabelEdit, Body()],
+                    who: Annotated[Publisher, Depends(signed_in)]) -> list[dict]:
+        """Edit title, description and tags on every version the caller sees and nobody withdrew."""
+        try:
+            return store.edit(f"{ns}/{name}", edit.set.model_dump(mode="json", exclude_unset=True), edit.was, who)
+        except NotFound as err:
+            raise HTTPException(404, str(err)) from err
+        except NotAllowed as err:
+            raise HTTPException(403, str(err)) from err
+        except Stale as err:
+            raise HTTPException(409, str(err)) from err
         except Invalid as err:
             raise unprocessable(err.problems) from err
 
